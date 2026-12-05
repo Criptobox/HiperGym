@@ -103,6 +103,35 @@ data class WorkoutDay(
     val exercises: List<RoutineExercise>
 )
 
+enum class WeightUnit(val symbol: String, val labelEs: String) {
+    KG("kg", "Kilogramos (kg)"),
+    LB("lb", "Libras (lb)")
+}
+
+enum class SetType(
+    val shortCode: String,
+    val labelEs: String,
+    val countsAsEffective: Boolean
+) {
+    NORMAL("N", "Normal", true),
+    WARMUP("C", "Calentamiento", false),
+    DROP_SET("D", "Drop-set", true),
+    FAILURE("F", "Al fallo", true);
+
+    fun next(): SetType {
+        val list = entries
+        return list[(ordinal + 1) % list.size]
+    }
+}
+
+data class CalculatorProfile(
+    val weightKg: Float = 70f,
+    val heightCm: Float = 172f,
+    val ageYears: Int = 26,
+    val sexName: String = "MALE",
+    val activityName: String = "MODERATE"
+)
+
 data class HypertrophyProgram(
     val id: String,
     val name: String,
@@ -113,14 +142,16 @@ data class HypertrophyProgram(
     val goalBadge: String,
     val scientificRationale: String,
     val weeklyMuscleSets: Map<MuscleGroup, Int>,
-    val days: List<WorkoutDay>
+    val days: List<WorkoutDay>,
+    val isCustom: Boolean = false
 )
 
 data class ActiveSetEntry(
     val setNumber: Int,
     val weightKg: String,
     val reps: String,
-    val isCompleted: Boolean = false
+    val isCompleted: Boolean = false,
+    val setType: SetType = SetType.NORMAL
 )
 
 data class OverloadSuggestion(
@@ -137,7 +168,8 @@ data class ActiveExerciseEntry(
     val restSeconds: Int,
     val rirTarget: String,
     val sets: List<ActiveSetEntry>,
-    val overloadSuggestion: OverloadSuggestion? = null
+    val overloadSuggestion: OverloadSuggestion? = null,
+    val notes: String = ""
 )
 
 data class ActiveWorkoutState(
@@ -156,7 +188,8 @@ data class LoggedSet(
     val primaryMuscle: MuscleGroup,
     val setNumber: Int,
     val weightKg: Float,
-    val reps: Int
+    val reps: Int,
+    val setType: SetType = SetType.NORMAL
 )
 
 data class WorkoutLog(

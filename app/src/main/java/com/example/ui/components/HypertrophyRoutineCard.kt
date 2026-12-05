@@ -20,6 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FitnessCenter
@@ -65,7 +68,10 @@ fun HypertrophyRoutineCard(
     onStartDay: (WorkoutDay) -> Unit,
     onExerciseClick: (Exercise) -> Unit,
     modifier: Modifier = Modifier,
-    searchQuery: String = ""
+    searchQuery: String = "",
+    onEditCustomRoutine: (() -> Unit)? = null,
+    onDeleteCustomRoutine: (() -> Unit)? = null,
+    onDuplicateRoutine: (() -> Unit)? = null
 ) {
     var expandedDayId by remember(program.id, isSelected) {
         mutableStateOf(if (isSelected) program.days.firstOrNull()?.id else null)
@@ -158,8 +164,47 @@ fun HypertrophyRoutineCard(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            if (program.isCustom && onEditCustomRoutine != null) {
+                                IconButton(
+                                    onClick = onEditCustomRoutine,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Editar rutina",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            if (program.isCustom && onDeleteCustomRoutine != null) {
+                                IconButton(
+                                    onClick = onDeleteCustomRoutine,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Eliminar rutina",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            if (!program.isCustom && onDuplicateRoutine != null) {
+                                IconButton(
+                                    onClick = onDuplicateRoutine,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Duplicar y personalizar",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
                             if (isSelected) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),

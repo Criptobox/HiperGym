@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -43,7 +45,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,10 +82,15 @@ fun RoutinesScreen(
     onResumeWorkout: () -> Unit,
     onOpenExerciseDetail: (Exercise) -> Unit,
     onToggleTheme: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCreateCustomRoutine: () -> Unit = {},
+    onEditCustomRoutine: (String) -> Unit = {},
+    onDuplicateRoutine: (String) -> Unit = {},
+    onDeleteCustomRoutine: (String) -> Unit = {}
 ) {
     val selectedProgram = uiState.selectedProgram ?: uiState.programs.firstOrNull()
     val isSearching = uiState.routineSearchQuery.isNotBlank()
+    var pendingDeleteProgram by remember { mutableStateOf<HypertrophyProgram?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -435,27 +447,50 @@ fun RoutinesScreen(
 
                 // Routines List Header
                 item {
-                    Column {
-                        Text(
-                            text = when {
-                                isSearching -> "Resultados (${uiState.programs.size})"
-                                uiState.showAllGoalPrograms -> "Todas las rutinas (${uiState.programs.size})"
-                                else -> "Rutinas para ${uiState.selectedGoal.shortLabel} (${uiState.programs.size})"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = if (isSearching) {
-                                "Rutinas que coinciden con \"${uiState.routineSearchQuery.trim()}\""
-                            } else if (uiState.showAllGoalPrograms) {
-                                "Incluye planes de masa muscular, definición y pérdida de peso"
-                            } else {
-                                uiState.selectedGoal.subtitleEs
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    isSearching -> "Resultados (${uiState.programs.size})"
+                                    uiState.showAllGoalPrograms -> "Todas las rutinas (${uiState.programs.size})"
+                                    else -> "Rutinas para ${uiState.selectedGoal.shortLabel} (${uiState.programs.size})"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = if (isSearching) {
+                                    "Rutinas que coinciden con \"${uiState.routineSearchQuery.trim()}\""
+                                } else if (uiState.showAllGoalPrograms) {
+                                    "Incluye planes de masa muscular, definición y pérdida de peso"
+                                } else {
+                                    uiState.selectedGoal.subtitleEs
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = onCreateCustomRoutine,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .testTag("create_custom_routine_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Nueva", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
 
@@ -512,7 +547,16 @@ fun RoutinesScreen(
                             onSelectRoutine = { onSelectProgram(program.id) },
                             onStartDay = { day -> onStartWorkout(program, day) },
                             onExerciseClick = onOpenExerciseDetail,
-                            searchQuery = uiState.routineSearchQuery
+                            searchQuery = uiState.routineSearchQuery,
+                            onEditCustomRoutine = if (program.isCustom) {
+                                { onEditCustomRoutine(program.id) }
+                            } else null,
+                            onDeleteCustomRoutine = if (program.isCustom) {
+                                { pendingDeleteProgram = program }
+                            } else null,
+                            onDuplicateRoutine = if (!program.isCustom) {
+                                { onDuplicateRoutine(program.id) }
+                            } else null
                         )
                     }
                 }
@@ -520,5 +564,28 @@ fun RoutinesScreen(
                 item { Spacer(modifier = Modifier.height(16.dp)) }
             }
         }
+    }
+
+    pendingDeleteProgram?.let { toDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProgram = null },
+            title = { Text("¿Eliminar rutina?") },
+            text = { Text("Se eliminará \"${toDelete.name}\". Tus entrenamientos ya registrados en el historial se conservarán.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteCustomRoutine(toDelete.id)
+                        pendingDeleteProgram = null
+                    }
+                ) {
+                    Text("Eliminar", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteProgram = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }

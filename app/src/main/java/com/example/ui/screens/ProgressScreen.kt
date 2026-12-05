@@ -21,15 +21,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +43,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,7 +59,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.MuscleGroup
+import com.example.domain.model.WeightUnit
 import com.example.domain.model.WorkoutLog
+import com.example.domain.util.WeightUnitConverter
 import com.example.ui.MainUiState
 import com.example.ui.components.AppUpdateCard
 import com.example.ui.components.BodyMeasurementsCard
@@ -58,6 +69,7 @@ import com.example.ui.components.BodyWeightTrackerCard
 import com.example.ui.components.LocalBackupCard
 import com.example.ui.components.WeeklyGoalPieChartCard
 import com.example.ui.components.WeeklyWeightChartCard
+import com.example.ui.components.WorkoutConsistencyCard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,9 +92,15 @@ fun ProgressScreen(
     onGoToRoutines: () -> Unit,
     onOpenHistory: () -> Unit = {},
     onOpenStats: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSetWeightUnit: (WeightUnit) -> Unit = {},
+    onToggleKeepScreenOn: () -> Unit = {},
+    onBuildHistoryCsv: (() -> String)? = null,
+    onCsvExportSuccess: () -> Unit = {}
 ) {
     val stats = uiState.progressStats
+    val unit = uiState.weightUnit
+    var pendingDeleteLogId by remember { mutableStateOf<Long?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -122,9 +140,10 @@ fun ProgressScreen(
                         icon = Icons.Rounded.FitnessCenter,
                         modifier = Modifier.weight(1f)
                     )
+                    val totalVolDisplay = WeightUnitConverter.fromKg(stats.totalVolumeKg, unit).toInt()
                     StatKpiCard(
                         title = "Volumen",
-                        value = "${stats.totalVolumeKg.toInt()} kg",
+                        value = "$totalVolDisplay ${unit.symbol}",
                         icon = Icons.Rounded.LocalFireDepartment,
                         modifier = Modifier.weight(1f)
                     )
@@ -143,6 +162,11 @@ fun ProgressScreen(
                     programName = uiState.selectedProgram?.name ?: "Rutina activa",
                     stats = stats
                 )
+            }
+
+            // 12-week Consistency Heatmap & Weekly Streak
+            item {
+                WorkoutConsistencyCard(summary = uiState.consistencySummary)
             }
 
             // Body Weight Tracker & Weekly Weigh-in Notification
@@ -225,57 +249,154 @@ fun ProgressScreen(
                 }
             }
 
-            // Vibration Preference Toggle
+            // Training Preferences Card (Units, Vibration, Keep Screen On)
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                            RoundedCornerShape(18.dp)
+                        )
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.Vibration,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "Vibración al terminar descanso",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
-                                Text(
-                                    text = "Aviso háptico al llegar a 0:00",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Unidad de peso",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Discos y cargas en kg o libras",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                WeightUnit.entries.forEach { option ->
+                                    FilterChip(
+                                        selected = unit == option,
+                                        onClick = { onSetWeightUnit(option) },
+                                        label = { Text(option.symbol.uppercase()) },
+                                        modifier = Modifier.testTag("unit_chip_${option.name.lowercase()}")
+                                    )
+                                }
                             }
                         }
-                        Switch(
-                            checked = uiState.vibrationEnabled,
-                            onCheckedChange = { onToggleVibration() },
-                            modifier = Modifier.testTag("vibration_switch")
-                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Vibration,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Vibración al terminar descanso",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Aviso háptico al llegar a 0:00",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = uiState.vibrationEnabled,
+                                onCheckedChange = { onToggleVibration() },
+                                modifier = Modifier.testTag("vibration_switch")
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BrightnessHigh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Pantalla encendida al entrenar",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Evita bloqueo automático durante tu sesión",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = uiState.keepScreenOn,
+                                onCheckedChange = { onToggleKeepScreenOn() },
+                                modifier = Modifier.testTag("keep_screen_on_switch")
+                            )
+                        }
                     }
                 }
             }
 
-            // Local JSON Backup & Restore
+            // Local JSON Backup & Restore + CSV Export
             item {
                 LocalBackupCard(
                     statusMessage = uiState.backupStatusMessage,
                     onBuildBackupJson = onBuildBackupJson,
                     onExportCompleted = onBackupExportSuccess,
                     onImportJson = onImportBackupJson,
-                    onDismissStatus = onDismissBackupStatus
+                    onDismissStatus = onDismissBackupStatus,
+                    onBuildHistoryCsv = onBuildHistoryCsv,
+                    onCsvExportCompleted = onCsvExportSuccess,
+                    hasWorkoutHistory = uiState.workoutHistory.isNotEmpty()
                 )
             }
 
@@ -379,7 +500,7 @@ fun ProgressScreen(
                                             shape = RoundedCornerShape(10.dp)
                                         ) {
                                             Text(
-                                                text = "${formatWeight(pr.maxWeightKg)} kg máx",
+                                                text = "${WeightUnitConverter.formatWithUnitFromKg(pr.maxWeightKg, unit)} máx",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = MaterialTheme.colorScheme.primary,
                                                 fontWeight = FontWeight.Bold,
@@ -417,13 +538,37 @@ fun ProgressScreen(
                 items(uiState.workoutHistory, key = { it.id }) { log ->
                     WorkoutHistoryCard(
                         log = log,
-                        onDelete = { onDeleteLog(log.id) }
+                        unit = unit,
+                        onDelete = { pendingDeleteLogId = log.id }
                     )
                 }
             }
 
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
+    }
+
+    pendingDeleteLogId?.let { logId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteLogId = null },
+            title = { Text("¿Eliminar entrenamiento?") },
+            text = { Text("Esta sesión y sus series se eliminarán de tu historial local.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteLog(logId)
+                        pendingDeleteLogId = null
+                    }
+                ) {
+                    Text("Eliminar", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteLogId = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 
@@ -532,10 +677,12 @@ private fun MuscleVolumeChartCard(muscleCounts: Map<MuscleGroup, Int>) {
 @Composable
 private fun WorkoutHistoryCard(
     log: WorkoutLog,
+    unit: WeightUnit,
     onDelete: () -> Unit
 ) {
-    val formatter = SimpleDateFormat("dd MMM · HH:mm", Locale("es", "ES"))
+    val formatter = remember { SimpleDateFormat("dd MMM · HH:mm", Locale("es", "ES")) }
     val dateStr = formatter.format(Date(log.completedAtMillis))
+    val volDisp = WeightUnitConverter.fromKg(log.totalVolumeKg, unit).toInt()
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -602,7 +749,7 @@ private fun WorkoutHistoryCard(
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = "${log.totalVolumeKg.toInt()} kg totales",
+                            text = "$volDisp ${unit.symbol} totales",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -623,8 +770,4 @@ private fun WorkoutHistoryCard(
             }
         }
     }
-}
-
-private fun formatWeight(weight: Float): String {
-    return if (weight % 1f == 0f) weight.toInt().toString() else String.format("%.1f", weight)
 }

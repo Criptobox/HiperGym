@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -16,7 +17,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
@@ -30,17 +33,18 @@ import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -49,6 +53,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -56,6 +63,8 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
+import com.example.domain.util.DecimalInputUtils
+import com.example.domain.util.WeightUnitConverter
 import com.example.notifications.ReminderScheduler
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.FloatingNavItem
@@ -119,6 +128,18 @@ fun HiperGymApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Resync date key (midnight rollover) and wall-clock timers whenever app resumes
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(viewModel, uiState.vibrationEnabled) {
         viewModel.restFinishedEvent.collectLatest {
@@ -128,15 +149,34 @@ fun HiperGymApp(
         }
     }
 
-    LaunchedEffect(pendingNavigationRoute) {
+    // Schedule / cancel background rest timer alarm so user is notified even if screen locks
+    LaunchedEffect(uiState.restEndTimeMillis) {
+        val endMs = uiState.restEndTimeMillis
+        if (endMs != null && endMs > System.currentTimeMillis() + 1_000L) {
+            ReminderScheduler.scheduleRestTimerAlarm(context, endMs)
+        } else {
+            ReminderScheduler.cancelRestTimerAlarm(context)
+        }
+    }
+
+    LaunchedEffect(pendingNavigationRoute, uiState.activeWorkout) {
         val target = pendingNavigationRoute ?: return@LaunchedEffect
-        if (target == HiperGymRoutes.PROGRESS || target == HiperGymRoutes.NUTRITION) {
-            navController.navigate(target) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
+        when (target) {
+            HiperGymRoutes.PROGRESS, HiperGymRoutes.NUTRITION -> {
+                navController.navigate(target) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
                 }
-                launchSingleTop = true
-                restoreState = true
+            }
+            HiperGymRoutes.ACTIVE_WORKOUT -> {
+                if (uiState.activeWorkout != null) {
+                    navController.navigate(HiperGymRoutes.ACTIVE_WORKOUT) {
+                        launchSingleTop = true
+                    }
+                }
             }
         }
         onPendingRouteConsumed()
@@ -163,13 +203,15 @@ fun HiperGymApp(
     LaunchedEffect(
         uiState.prefsLoaded,
         uiState.mealNotificationsEnabled,
-        uiState.selectedGoal
+        uiState.selectedGoal,
+        uiState.mealTimeOverrides
     ) {
         if (uiState.prefsLoaded) {
             ReminderScheduler.syncMealReminders(
                 context = context,
                 enabled = uiState.mealNotificationsEnabled,
-                goal = uiState.selectedGoal
+                goal = uiState.selectedGoal,
+                timeOverrides = uiState.mealTimeOverrides
             )
         }
     }
@@ -180,7 +222,8 @@ fun HiperGymApp(
         val currentRoute = currentDestination?.route
         val isFullScreenDestination = currentRoute == HiperGymRoutes.ACTIVE_WORKOUT ||
             currentRoute == HiperGymRoutes.EXERCISE_DETAIL ||
-            currentRoute == HiperGymRoutes.STATS
+            currentRoute == HiperGymRoutes.STATS ||
+            currentRoute?.startsWith("custom_routine") == true
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp && !isFullScreenDestination
@@ -273,6 +316,8 @@ fun HiperGymApp(
             }
 
             uiState.lastCompletedSummary?.let { summary ->
+                val unit = uiState.weightUnit
+                val volDisplay = WeightUnitConverter.fromKg(summary.totalVolumeKg, unit).toInt()
                 AlertDialog(
                     onDismissRequest = viewModel::dismissCompletedSummary,
                     icon = {
@@ -292,10 +337,35 @@ fun HiperGymApp(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Duración: ${summary.durationMinutes} min\nSeries efectivas: ${summary.totalSets}\nVolumen levantado: ${summary.totalVolumeKg.toInt()} kg",
+                                text = "Duración: ${summary.durationMinutes} min\nSeries efectivas: ${summary.totalSets}\nVolumen levantado: $volDisplay ${unit.symbol}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                val text = DecimalInputUtils.formatShareableWorkoutSummary(summary, unit)
+                                runCatching {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Entreno HiperGym: ${summary.dayTitle}")
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, "Compartir resumen")
+                                    )
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Compartir")
                         }
                     },
                     confirmButton = {

@@ -6,25 +6,28 @@ import com.example.domain.model.BodyWeightEntry
 import com.example.domain.model.DailyHabitStatus
 import com.example.domain.model.LoggedSet
 import com.example.domain.model.MuscleGroup
+import com.example.domain.model.SetType
 import com.example.domain.model.WorkoutLog
 import org.json.JSONArray
 import org.json.JSONObject
 
 data class LocalBackupSnapshot(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAtMillis: Long,
     val preferences: UserPreferenceEntity,
     val workouts: List<WorkoutLog>,
     val bodyWeights: List<BodyWeightEntry>,
     val bodyMeasurements: List<BodyMeasurementEntry>,
-    val dailyHabits: List<DailyHabitStatus>
+    val dailyHabits: List<DailyHabitStatus>,
+    val customProgramsJson: List<String> = emptyList()
 )
 
 data class BackupRestoreSummary(
     val workoutsCount: Int,
     val weightsCount: Int,
     val measurementsCount: Int,
-    val habitsCount: Int
+    val habitsCount: Int,
+    val customProgramsCount: Int = 0
 )
 
 object LocalBackupManager {
@@ -43,6 +46,14 @@ object LocalBackupManager {
                 put("weightReminderDayOfWeek", snapshot.preferences.weightReminderDayOfWeek)
                 put("weightReminderHour", snapshot.preferences.weightReminderHour)
                 put("githubRepoSlug", snapshot.preferences.githubRepoSlug)
+                put("weightUnitName", snapshot.preferences.weightUnitName)
+                put("keepScreenOn", snapshot.preferences.keepScreenOn)
+                put("calcWeightKg", snapshot.preferences.calcWeightKg.toDouble())
+                put("calcHeightCm", snapshot.preferences.calcHeightCm.toDouble())
+                put("calcAgeYears", snapshot.preferences.calcAgeYears)
+                put("calcSexName", snapshot.preferences.calcSexName)
+                put("calcActivityName", snapshot.preferences.calcActivityName)
+                put("mealTimeOverridesJson", snapshot.preferences.mealTimeOverridesJson)
             })
             put("workouts", JSONArray().apply {
                 snapshot.workouts.forEach { log ->
@@ -62,6 +73,7 @@ object LocalBackupManager {
                                     put("setNumber", s.setNumber)
                                     put("weightKg", s.weightKg.toDouble())
                                     put("reps", s.reps)
+                                    put("setType", s.setType.name)
                                 })
                             }
                         })
@@ -97,6 +109,11 @@ object LocalBackupManager {
                     })
                 }
             })
+            put("customPrograms", JSONArray().apply {
+                snapshot.customProgramsJson.forEach { rawProgramJson ->
+                    runCatching { JSONObject(rawProgramJson) }.getOrNull()?.let { put(it) }
+                }
+            })
         }
         return root.toString(2)
     }
@@ -108,6 +125,8 @@ object LocalBackupManager {
 
         val prefObj = root.optJSONObject("preferences")
         val prefs = if (prefObj != null) {
+            val rawSlug = prefObj.optString("githubRepoSlug", "")
+                .ifBlank { UserPreferenceEntity.DEFAULT_GITHUB_REPO }
             UserPreferenceEntity(
                 id = 1,
                 selectedProgramId = prefObj.optString("selectedProgramId", "ppl_6"),
@@ -118,7 +137,15 @@ object LocalBackupManager {
                 mealNotificationsEnabled = prefObj.optBoolean("mealNotificationsEnabled", false),
                 weightReminderDayOfWeek = prefObj.optInt("weightReminderDayOfWeek", 2),
                 weightReminderHour = prefObj.optInt("weightReminderHour", 8),
-                githubRepoSlug = prefObj.optString("githubRepoSlug", "")
+                githubRepoSlug = rawSlug,
+                weightUnitName = prefObj.optString("weightUnitName", "KG").ifBlank { "KG" },
+                keepScreenOn = prefObj.optBoolean("keepScreenOn", false),
+                calcWeightKg = prefObj.optDouble("calcWeightKg", 70.0).toFloat().coerceIn(25f, 300f),
+                calcHeightCm = prefObj.optDouble("calcHeightCm", 172.0).toFloat().coerceIn(100f, 240f),
+                calcAgeYears = prefObj.optInt("calcAgeYears", 26).coerceIn(12, 99),
+                calcSexName = prefObj.optString("calcSexName", "MALE").ifBlank { "MALE" },
+                calcActivityName = prefObj.optString("calcActivityName", "MODERATE").ifBlank { "MODERATE" },
+                mealTimeOverridesJson = prefObj.optString("mealTimeOverridesJson", "")
             )
         } else {
             UserPreferenceEntity()
@@ -135,6 +162,9 @@ object LocalBackupManager {
                         val muscle = runCatching {
                             MuscleGroup.valueOf(s.optString("primaryMuscle", MuscleGroup.CHEST.name))
                         }.getOrDefault(MuscleGroup.CHEST)
+                        val setType = runCatching {
+                            SetType.valueOf(s.optString("setType", SetType.NORMAL.name))
+                        }.getOrDefault(SetType.NORMAL)
                         add(
                             LoggedSet(
                                 exerciseId = s.getString("exerciseId"),
@@ -142,7 +172,8 @@ object LocalBackupManager {
                                 primaryMuscle = muscle,
                                 setNumber = s.optInt("setNumber", j + 1),
                                 weightKg = s.optDouble("weightKg", 0.0).toFloat(),
-                                reps = s.optInt("reps", 0)
+                                reps = s.optInt("reps", 0),
+                                setType = setType
                             )
                         )
                     }
@@ -208,6 +239,16 @@ object LocalBackupManager {
             }
         }
 
+        val customArr = root.optJSONArray("customPrograms") ?: JSONArray()
+        val customProgramsJson = buildList {
+            for (i in 0 until customArr.length()) {
+                val obj = customArr.optJSONObject(i)
+                if (obj != null && obj.optString("id", "").isNotBlank()) {
+                    add(obj.toString())
+                }
+            }
+        }
+
         return LocalBackupSnapshot(
             schemaVersion = schemaVersion,
             exportedAtMillis = exportedAt,
@@ -215,7 +256,8 @@ object LocalBackupManager {
             workouts = workouts,
             bodyWeights = weights,
             bodyMeasurements = measurements,
-            dailyHabits = habits
+            dailyHabits = habits,
+            customProgramsJson = customProgramsJson
         )
     }
 }

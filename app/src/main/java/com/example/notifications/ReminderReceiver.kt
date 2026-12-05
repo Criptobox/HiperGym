@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import com.example.data.local.AppDatabase
 import com.example.domain.model.TrainingGoal
+import com.example.domain.util.MealTimeOverridesCodec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -14,6 +15,10 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         when (action) {
+            ReminderScheduler.ACTION_REST_COMPLETE -> {
+                ReminderNotificationHelper.showRestFinishedNotification(context)
+            }
+
             ReminderScheduler.ACTION_WEEKLY_WEIGHT -> {
                 val goalName = intent.getStringExtra(ReminderScheduler.EXTRA_GOAL_NAME).orEmpty()
                 val goal = runCatching { TrainingGoal.valueOf(goalName) }
@@ -48,6 +53,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         if (prefs != null) {
                             val goal = runCatching { TrainingGoal.valueOf(prefs.selectedGoalName) }
                                 .getOrDefault(TrainingGoal.MUSCLE_GAIN)
+                            val overrides = MealTimeOverridesCodec.decode(prefs.mealTimeOverridesJson)
                             ReminderScheduler.syncWeeklyWeightReminder(
                                 context = context,
                                 enabled = prefs.weeklyWeightReminderEnabled,
@@ -58,7 +64,8 @@ class ReminderReceiver : BroadcastReceiver() {
                             ReminderScheduler.syncMealReminders(
                                 context = context,
                                 enabled = prefs.mealNotificationsEnabled,
-                                goal = goal
+                                goal = goal,
+                                timeOverrides = overrides
                             )
                         }
                     } finally {

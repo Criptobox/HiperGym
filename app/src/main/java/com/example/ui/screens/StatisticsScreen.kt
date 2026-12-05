@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.util.ProgressiveOverloadAnalyzer
 import com.example.domain.util.WeeklyExercisePoint
 import com.example.ui.MainUiState
+import com.example.ui.components.PlateauAlertsCard
 import com.example.ui.components.WeeklyWeightChartCard
 import com.example.ui.theme.MonoFontFamily
 
@@ -144,6 +145,16 @@ fun StatisticsScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (uiState.plateauAlerts.isNotEmpty()) {
+                    item {
+                        PlateauAlertsCard(
+                            alerts = uiState.plateauAlerts,
+                            unit = uiState.weightUnit,
+                            onOpenExercise = onOpenExerciseById
+                        )
+                    }
+                }
+
                 // Scope Toggle (Principales vs Todos)
                 item {
                     Row(

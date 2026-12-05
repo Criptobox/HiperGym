@@ -110,7 +110,7 @@ fun AppUpdateCard(
                     launchError = null
                 },
                 label = { Text("Repositorio GitHub") },
-                placeholder = { Text("usuario/hipergym") },
+                placeholder = { Text("Criptobox/HiperGym") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()

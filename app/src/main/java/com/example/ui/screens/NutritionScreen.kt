@@ -22,29 +22,39 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,15 +66,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.notifications.ReminderNotificationHelper
+import com.example.domain.model.CalculatorProfile
 import com.example.domain.model.TrainingGoal
 import com.example.domain.util.CubanGoldenTip
 import com.example.domain.util.CubanMealSlot
 import com.example.domain.util.CubanNutritionGuide
+import com.example.domain.util.MealTimeOverridesCodec
+import com.example.notifications.ReminderNotificationHelper
 import com.example.ui.MainUiState
 import com.example.ui.components.CalorieMacroCalculatorCard
+import com.example.ui.components.CubanProteinEquivalentsCard
 import com.example.ui.components.DailyHabitChecklistCard
 import com.example.ui.theme.MonoFontFamily
+import java.util.Locale
 
 @Composable
 fun NutritionScreen(
@@ -75,11 +89,26 @@ fun NutritionScreen(
     onToggleCreatine: () -> Unit,
     onToggleProtein: () -> Unit,
     onGoToRoutines: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSaveCalculatorProfile: (CalculatorProfile) -> Unit = {},
+    onUpdateMealTime: (TrainingGoal, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+    onResetMealTimes: (TrainingGoal) -> Unit = {}
 ) {
     val plan = remember(uiState.selectedGoal) {
         CubanNutritionGuide.getPlanForGoal(uiState.selectedGoal)
     }
+    val effectiveSlots = remember(plan, uiState.selectedGoal, uiState.mealTimeOverrides) {
+        CubanNutritionGuide.applyTimeOverrides(
+            goal = uiState.selectedGoal,
+            slots = plan.mealSlots,
+            overrides = uiState.mealTimeOverrides
+        )
+    }
+    val hasCustomTimesForGoal = remember(uiState.selectedGoal, uiState.mealTimeOverrides) {
+        val prefix = "${uiState.selectedGoal.name}_"
+        uiState.mealTimeOverrides.keys.any { it.startsWith(prefix) }
+    }
+    var editingSlot by remember { mutableStateOf<Pair<Int, CubanMealSlot>?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -132,7 +161,7 @@ fun NutritionScreen(
             item {
                 MealNotificationsCard(
                     enabled = uiState.mealNotificationsEnabled,
-                    mealSlots = plan.mealSlots,
+                    mealSlots = effectiveSlots,
                     onToggle = onToggleMealNotifications
                 )
             }
@@ -147,9 +176,20 @@ fun NutritionScreen(
                 )
             }
 
-            // Daily Calorie & Macronutrient Calculator Tool
+            // Daily Calorie & Macronutrient Calculator Tool (persisted in Room + sync latest body weight)
             item {
-                CalorieMacroCalculatorCard(goal = uiState.selectedGoal)
+                CalorieMacroCalculatorCard(
+                    goal = uiState.selectedGoal,
+                    savedProfile = uiState.calculatorProfile,
+                    prefsLoaded = uiState.prefsLoaded,
+                    latestBodyWeightKg = uiState.bodyWeights.firstOrNull()?.weightKg,
+                    onProfileChanged = onSaveCalculatorProfile
+                )
+            }
+
+            // Cuban real-world protein equivalents card
+            item {
+                CubanProteinEquivalentsCard()
             }
 
             // Summary Strategy Card
@@ -250,32 +290,64 @@ fun NutritionScreen(
 
             // Meal Schedule Section Header
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Horarios recomendados",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(50)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = plan.mealsPerDayLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            text = "Horarios recomendados",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (hasCustomTimesForGoal) {
+                                IconButton(
+                                    onClick = { onResetMealTimes(uiState.selectedGoal) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RestartAlt,
+                                        contentDescription = "Restablecer horarios",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    text = plan.mealsPerDayLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
+                    Text(
+                        text = "Toca cualquier hora para ajustarla a tu rutina diaria y notificaciones",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
-            items(plan.mealSlots) { slot ->
-                MealScheduleCard(slot = slot)
+            itemsIndexed(effectiveSlots) { idx, slot ->
+                val isCustomized = uiState.mealTimeOverrides.containsKey(
+                    MealTimeOverridesCodec.keyFor(uiState.selectedGoal, idx)
+                )
+                MealScheduleCard(
+                    slot = slot,
+                    isCustomized = isCustomized,
+                    onEditTime = { editingSlot = idx to slot }
+                )
             }
 
             // Practical Tips with Cuban Foods
@@ -305,6 +377,19 @@ fun NutritionScreen(
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
         }
+    }
+
+    editingSlot?.let { (slotIndex, slot) ->
+        MealTimeEditDialog(
+            mealName = slot.mealName,
+            initialHour24 = slot.hour24,
+            initialMinute = slot.minute,
+            onDismiss = { editingSlot = null },
+            onConfirm = { h, m ->
+                onUpdateMealTime(uiState.selectedGoal, slotIndex, h, m)
+                editingSlot = null
+            }
+        )
     }
 }
 
@@ -340,7 +425,11 @@ private fun NutritionTargetBadge(
 }
 
 @Composable
-private fun MealScheduleCard(slot: CubanMealSlot) {
+private fun MealScheduleCard(
+    slot: CubanMealSlot,
+    isCustomized: Boolean = false,
+    onEditTime: () -> Unit = {}
+) {
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
@@ -370,7 +459,12 @@ private fun MealScheduleCard(slot: CubanMealSlot) {
                     modifier = Modifier.weight(1f)
                 )
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    onClick = onEditTime,
+                    color = if (isCustomized) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
                     shape = RoundedCornerShape(50)
                 ) {
                     Row(
@@ -379,9 +473,10 @@ private fun MealScheduleCard(slot: CubanMealSlot) {
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AccessTime,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            imageVector = if (isCustomized) Icons.Rounded.Edit else Icons.Rounded.AccessTime,
+                            contentDescription = "Cambiar hora",
+                            tint = if (isCustomized) MaterialTheme.colorScheme.secondary
+                            else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
@@ -390,7 +485,8 @@ private fun MealScheduleCard(slot: CubanMealSlot) {
                                 fontFamily = MonoFontFamily,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = MaterialTheme.colorScheme.primary
+                            color = if (isCustomized) MaterialTheme.colorScheme.secondary
+                            else MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -431,6 +527,96 @@ private fun MealScheduleCard(slot: CubanMealSlot) {
             }
         }
     }
+}
+
+@Composable
+private fun MealTimeEditDialog(
+    mealName: String,
+    initialHour24: Int,
+    initialMinute: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit
+) {
+    var hour by remember { mutableIntStateOf(initialHour24.coerceIn(0, 23)) }
+    var minute by remember { mutableIntStateOf(initialMinute.coerceIn(0, 59)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.AccessTime,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Hora: $mealName") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = MealTimeOverridesCodec.formatClock12h(hour, minute),
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Hora (0-23)", style = MaterialTheme.typography.labelLarge)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { hour = (hour + 23) % 24 }) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Restar hora")
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%02d", hour),
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily)
+                        )
+                        IconButton(onClick = { hour = (hour + 1) % 24 }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Sumar hora")
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Minutos (±15)", style = MaterialTheme.typography.labelLarge)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { minute = (minute + 45) % 60 }) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Restar minutos")
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%02d", minute),
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily)
+                        )
+                        IconButton(onClick = { minute = (minute + 15) % 60 }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Sumar minutos")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(hour, minute) }) {
+                Text("Guardar hora")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
 }
 
 @Composable

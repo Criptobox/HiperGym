@@ -11,22 +11,33 @@ import com.example.domain.model.ActiveSetEntry
 import com.example.domain.model.ActiveWorkoutState
 import com.example.domain.model.BodyMeasurementEntry
 import com.example.domain.model.BodyWeightEntry
+import com.example.domain.model.CalculatorProfile
 import com.example.domain.model.DailyHabitStatus
 import com.example.domain.model.Exercise
 import com.example.domain.model.HypertrophyProgram
 import com.example.domain.model.LoggedSet
 import com.example.domain.model.MuscleGroup
+import com.example.domain.model.SetType
 import com.example.domain.model.TrainingGoal
+import com.example.domain.model.WeightUnit
 import com.example.domain.model.WorkoutDay
 import com.example.domain.model.WorkoutLog
+import com.example.domain.util.CsvExporter
+import com.example.domain.util.DecimalInputUtils
 import com.example.domain.util.DetailedSessionHistoryItem
 import com.example.domain.util.ExerciseOverloadSummary
 import com.example.domain.util.ExerciseWeeklyStats
 import com.example.domain.util.LocalBackupManager
+import com.example.domain.util.MealTimeOverridesCodec
+import com.example.domain.util.PlateauAlert
 import com.example.domain.util.ProgressiveOverloadAnalyzer
 import com.example.domain.util.WeeklyWeightStatsAnalyzer
+import com.example.domain.util.WeightUnitConverter
+import com.example.domain.util.WorkoutConsistencyAnalyzer
+import com.example.domain.util.WorkoutConsistencySummary
 import com.example.update.AppUpdateUiState
 import com.example.update.GitHubUpdateChecker
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -36,11 +47,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.ceil
 import kotlin.math.max
 
 data class PersonalRecord(
@@ -70,6 +82,7 @@ data class ProgressStats(
 
 data class MainUiState(
     val programs: List<HypertrophyProgram> = emptyList(),
+    val allPrograms: List<HypertrophyProgram> = emptyList(),
     val selectedProgram: HypertrophyProgram? = null,
     val selectedGoal: TrainingGoal = TrainingGoal.MUSCLE_GAIN,
     val showAllGoalPrograms: Boolean = false,
@@ -79,33 +92,41 @@ data class MainUiState(
     val selectedMuscleFilter: MuscleGroup? = null,
     val darkTheme: Boolean = true,
     val vibrationEnabled: Boolean = true,
+    val weightUnit: WeightUnit = WeightUnit.KG,
+    val keepScreenOn: Boolean = false,
+    val calculatorProfile: CalculatorProfile = CalculatorProfile(),
+    val mealTimeOverrides: Map<String, Pair<Int, Int>> = emptyMap(),
     val activeWorkout: ActiveWorkoutState? = null,
     val elapsedWorkoutSeconds: Long = 0L,
     val restSecondsRemaining: Int = 0,
     val restTotalSeconds: Int = 90,
     val isRestRunning: Boolean = false,
+    val restEndTimeMillis: Long? = null,
     val stopwatchSeconds: Long = 0L,
     val isStopwatchRunning: Boolean = false,
     val workoutHistory: List<WorkoutLog> = emptyList(),
     val historySearchQuery: String = "",
     val exerciseOverloadSummaries: List<ExerciseOverloadSummary> = emptyList(),
+    val plateauAlerts: List<PlateauAlert> = emptyList(),
     val detailedSessionHistory: List<DetailedSessionHistoryItem> = emptyList(),
     val weeklyExerciseStats: List<ExerciseWeeklyStats> = emptyList(),
+    val consistencySummary: WorkoutConsistencySummary = WorkoutConsistencyAnalyzer.buildSummary(emptyList()),
     val bodyWeights: List<BodyWeightEntry> = emptyList(),
     val bodyMeasurements: List<BodyMeasurementEntry> = emptyList(),
     val todayHabit: DailyHabitStatus = DailyHabitStatus(dateKey = ""),
     val backupStatusMessage: String? = null,
     val weeklyWeightReminderEnabled: Boolean = false,
     val mealNotificationsEnabled: Boolean = false,
-    val weightReminderDayOfWeek: Int = java.util.Calendar.SUNDAY,
+    val weightReminderDayOfWeek: Int = java.util.Calendar.MONDAY,
     val weightReminderHour: Int = 8,
-    val githubRepoSlug: String = "",
+    val githubRepoSlug: String = UserPreferenceEntity.DEFAULT_GITHUB_REPO,
     val updateCheckState: AppUpdateUiState = AppUpdateUiState.Idle,
     val prefsLoaded: Boolean = false,
     val progressStats: ProgressStats = ProgressStats(),
     val lastCompletedSummary: WorkoutLog? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class HiperGymViewModel(
     private val repository: WorkoutRepository
 ) : ViewModel() {
@@ -120,11 +141,16 @@ class HiperGymViewModel(
     private val _restRemaining = MutableStateFlow(0)
     private val _restTotal = MutableStateFlow(90)
     private val _isRestRunning = MutableStateFlow(false)
+    private val _restEndTimeMillis = MutableStateFlow<Long?>(null)
     private val _stopwatchSeconds = MutableStateFlow(0L)
     private val _isStopwatchRunning = MutableStateFlow(false)
     private val _lastCompletedSummary = MutableStateFlow<WorkoutLog?>(null)
     private val _backupStatusMessage = MutableStateFlow<String?>(null)
     private val _updateCheckState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
+    private val _currentDateKey = MutableStateFlow(todayDateKey())
+
+    private var stopwatchAccumulatedSeconds: Long = 0L
+    private var stopwatchStartedAtMillis: Long? = null
 
     private val _restFinishedEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val restFinishedEvent: SharedFlow<Unit> = _restFinishedEvent.asSharedFlow()
@@ -132,12 +158,26 @@ class HiperGymViewModel(
     private var elapsedTimerJob: Job? = null
     private var restTimerJob: Job? = null
     private var stopwatchJob: Job? = null
+    private var draftSaveJob: Job? = null
 
     private val preferencesFlow = repository.observePreferences()
     private val historyFlow = repository.observeWorkoutHistory()
+    private val customProgramsFlow = repository.observeCustomPrograms()
     private val bodyWeightsFlow = repository.observeBodyWeights()
     private val bodyMeasurementsFlow = repository.observeBodyMeasurements()
-    private val todayHabitFlow = repository.observeDailyHabit(todayDateKey())
+    private val todayHabitFlow = _currentDateKey.flatMapLatest { dateKey ->
+        repository.observeDailyHabit(dateKey)
+    }
+
+    init {
+        viewModelScope.launch {
+            val savedDraft = runCatching { repository.loadActiveWorkoutDraft() }.getOrNull()
+            if (savedDraft != null && _activeWorkout.value == null) {
+                _activeWorkout.value = savedDraft
+                startElapsedTicker(savedDraft.startedAtMillis)
+            }
+        }
+    }
 
     private val trackingDataFlow = combine(
         bodyWeightsFlow,
@@ -152,9 +192,10 @@ class HiperGymViewModel(
     private val dataFlow = combine(
         preferencesFlow,
         historyFlow,
+        customProgramsFlow,
         trackingDataFlow
-    ) { prefs, history, tracking ->
-        Triple(prefs, history, tracking)
+    ) { prefs, history, customPrograms, tracking ->
+        DataSnapshot(prefs, history, customPrograms, tracking)
     }
 
     private val filtersFlow = combine(
@@ -170,9 +211,10 @@ class HiperGymViewModel(
     private val restFlow = combine(
         _restRemaining,
         _restTotal,
-        _isRestRunning
-    ) { restRem, restTot, restRun ->
-        Triple(restRem, restTot, restRun)
+        _isRestRunning,
+        _restEndTimeMillis
+    ) { restRem, restTot, restRun, endMillis ->
+        RestSnapshot(restRem, restTot, restRun, endMillis)
     }
 
     private val stopwatchFlow = combine(
@@ -189,9 +231,10 @@ class HiperGymViewModel(
     ) { elapsed, rest, sw ->
         TimerSnapshot(
             elapsed = elapsed,
-            restRemaining = rest.first,
-            restTotal = rest.second,
-            isRestRunning = rest.third,
+            restRemaining = rest.remaining,
+            restTotal = rest.total,
+            isRestRunning = rest.isRunning,
+            restEndTimeMillis = rest.endTimeMillis,
             stopwatchSeconds = sw.first,
             isStopwatchRunning = sw.second
         )
@@ -204,23 +247,34 @@ class HiperGymViewModel(
         timerFlow,
         _lastCompletedSummary
     ) { data, filters, activeWorkout, timer, summary ->
-        val prefs = data.first
-        val history = data.second
-        val tracking = data.third
+        val prefs = data.prefs
+        val history = data.history
+        val tracking = data.tracking
         val bodyWeights = tracking.bodyWeights
+        val combinedPrograms = data.customPrograms + repository.programs
 
         val selectedGoal = runCatching { TrainingGoal.valueOf(prefs.selectedGoalName) }
             .getOrDefault(TrainingGoal.MUSCLE_GAIN)
+        val weightUnit = runCatching { WeightUnit.valueOf(prefs.weightUnitName) }
+            .getOrDefault(WeightUnit.KG)
+        val mealOverrides = MealTimeOverridesCodec.decode(prefs.mealTimeOverridesJson)
+        val calcProfile = CalculatorProfile(
+            weightKg = prefs.calcWeightKg,
+            heightCm = prefs.calcHeightCm,
+            ageYears = prefs.calcAgeYears,
+            sexName = prefs.calcSexName,
+            activityName = prefs.calcActivityName
+        )
 
         val basePrograms = if (filters.showAllGoals) {
-            repository.programs
+            combinedPrograms
         } else {
-            repository.programs.filter { it.goal == selectedGoal }
+            combinedPrograms.filter { it.goal == selectedGoal }
         }
 
         val selectedProgram = basePrograms.find { it.id == prefs.selectedProgramId }
             ?: basePrograms.firstOrNull()
-            ?: repository.programs.firstOrNull()
+            ?: combinedPrograms.firstOrNull()
 
         val routineQuery = filters.routineQuery.trim()
         val filteredPrograms = filterProgramsByQuery(basePrograms, routineQuery)
@@ -240,12 +294,13 @@ class HiperGymViewModel(
 
         val historyQuery = filters.historyQuery.trim()
         val allOverloadSummaries = ProgressiveOverloadAnalyzer.buildExerciseOverloadSummaries(history)
+        val plateauAlerts = ProgressiveOverloadAnalyzer.detectPlateauExercises(allOverloadSummaries)
         val filteredOverloadSummaries = if (historyQuery.isEmpty()) {
             allOverloadSummaries
         } else {
-            allOverloadSummaries.filter { summary ->
-                summary.exerciseName.contains(historyQuery, ignoreCase = true) ||
-                    summary.primaryMuscle.labelEs.contains(historyQuery, ignoreCase = true)
+            allOverloadSummaries.filter { s ->
+                s.exerciseName.contains(historyQuery, ignoreCase = true) ||
+                    s.primaryMuscle.labelEs.contains(historyQuery, ignoreCase = true)
             }
         }
         val allDetailedSessions = ProgressiveOverloadAnalyzer.buildDetailedSessionHistory(history)
@@ -263,9 +318,11 @@ class HiperGymViewModel(
         }
 
         val weeklyExerciseStats = WeeklyWeightStatsAnalyzer.buildWeeklyExerciseStats(history)
+        val consistencySummary = WorkoutConsistencyAnalyzer.buildSummary(history)
 
         MainUiState(
             programs = filteredPrograms,
+            allPrograms = combinedPrograms,
             selectedProgram = selectedProgram,
             selectedGoal = selectedGoal,
             showAllGoalPrograms = filters.showAllGoals,
@@ -275,18 +332,25 @@ class HiperGymViewModel(
             selectedMuscleFilter = muscleFilter,
             darkTheme = prefs.darkTheme,
             vibrationEnabled = prefs.vibrationEnabled,
+            weightUnit = weightUnit,
+            keepScreenOn = prefs.keepScreenOn,
+            calculatorProfile = calcProfile,
+            mealTimeOverrides = mealOverrides,
             activeWorkout = activeWorkout,
             elapsedWorkoutSeconds = timer.elapsed,
             restSecondsRemaining = timer.restRemaining,
             restTotalSeconds = timer.restTotal,
             isRestRunning = timer.isRestRunning,
+            restEndTimeMillis = timer.restEndTimeMillis,
             stopwatchSeconds = timer.stopwatchSeconds,
             isStopwatchRunning = timer.isStopwatchRunning,
             workoutHistory = history,
             historySearchQuery = filters.historyQuery,
             exerciseOverloadSummaries = filteredOverloadSummaries,
+            plateauAlerts = plateauAlerts,
             detailedSessionHistory = filteredDetailedSessions,
             weeklyExerciseStats = weeklyExerciseStats,
+            consistencySummary = consistencySummary,
             bodyWeights = bodyWeights,
             bodyMeasurements = tracking.bodyMeasurements,
             todayHabit = tracking.todayHabit,
@@ -295,7 +359,7 @@ class HiperGymViewModel(
             mealNotificationsEnabled = prefs.mealNotificationsEnabled,
             weightReminderDayOfWeek = prefs.weightReminderDayOfWeek,
             weightReminderHour = prefs.weightReminderHour,
-            githubRepoSlug = prefs.githubRepoSlug,
+            githubRepoSlug = prefs.githubRepoSlug.ifBlank { UserPreferenceEntity.DEFAULT_GITHUB_REPO },
             updateCheckState = tracking.updateCheckState,
             prefsLoaded = true,
             progressStats = computeStats(history, selectedProgram),
@@ -306,11 +370,45 @@ class HiperGymViewModel(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = MainUiState(
             programs = repository.programs.filter { it.goal == TrainingGoal.MUSCLE_GAIN },
+            allPrograms = repository.programs,
             selectedProgram = repository.programs.firstOrNull(),
             selectedGoal = TrainingGoal.MUSCLE_GAIN,
             exercises = repository.exercises
         )
     )
+
+    fun onAppResumed() {
+        refreshTodayDate()
+        syncTimersFromWallClock()
+    }
+
+    fun refreshTodayDate() {
+        val latest = todayDateKey()
+        if (_currentDateKey.value != latest) {
+            _currentDateKey.value = latest
+        }
+    }
+
+    private fun syncTimersFromWallClock() {
+        val now = System.currentTimeMillis()
+        _activeWorkout.value?.let { active ->
+            _elapsedSeconds.value = ((now - active.startedAtMillis) / 1000L).coerceAtLeast(0L)
+        }
+        val endMs = _restEndTimeMillis.value
+        if (_isRestRunning.value && endMs != null) {
+            val remaining = ceil((endMs - now) / 1000.0).toInt().coerceAtLeast(0)
+            _restRemaining.value = remaining
+            if (remaining == 0) {
+                restTimerJob?.cancel()
+                _isRestRunning.value = false
+                _restEndTimeMillis.value = null
+            }
+        }
+        val swStart = stopwatchStartedAtMillis
+        if (_isStopwatchRunning.value && swStart != null) {
+            _stopwatchSeconds.value = stopwatchAccumulatedSeconds + ((now - swStart) / 1000L).coerceAtLeast(0L)
+        }
+    }
 
     private fun currentPrefsSnapshot(current: MainUiState): UserPreferenceEntity {
         return UserPreferenceEntity(
@@ -322,7 +420,15 @@ class HiperGymViewModel(
             mealNotificationsEnabled = current.mealNotificationsEnabled,
             weightReminderDayOfWeek = current.weightReminderDayOfWeek,
             weightReminderHour = current.weightReminderHour,
-            githubRepoSlug = current.githubRepoSlug
+            githubRepoSlug = current.githubRepoSlug.ifBlank { UserPreferenceEntity.DEFAULT_GITHUB_REPO },
+            weightUnitName = current.weightUnit.name,
+            keepScreenOn = current.keepScreenOn,
+            calcWeightKg = current.calculatorProfile.weightKg,
+            calcHeightCm = current.calculatorProfile.heightCm,
+            calcAgeYears = current.calculatorProfile.ageYears,
+            calcSexName = current.calculatorProfile.sexName,
+            calcActivityName = current.calculatorProfile.activityName,
+            mealTimeOverridesJson = MealTimeOverridesCodec.encode(current.mealTimeOverrides)
         )
     }
 
@@ -330,7 +436,7 @@ class HiperGymViewModel(
         _showAllGoalPrograms.value = false
         viewModelScope.launch {
             val current = uiState.value
-            val matchingProgramId = repository.programs.firstOrNull { it.goal == goal }?.id
+            val matchingProgramId = current.allPrograms.firstOrNull { it.goal == goal }?.id
                 ?: current.selectedProgram?.id
                 ?: "ppl_6"
             repository.savePreferences(
@@ -349,7 +455,7 @@ class HiperGymViewModel(
     fun selectProgram(programId: String) {
         viewModelScope.launch {
             val current = uiState.value
-            val programGoal = repository.programs.find { it.id == programId }?.goal ?: current.selectedGoal
+            val programGoal = current.allPrograms.find { it.id == programId }?.goal ?: current.selectedGoal
             repository.savePreferences(
                 currentPrefsSnapshot(current).copy(
                     selectedProgramId = programId,
@@ -376,6 +482,116 @@ class HiperGymViewModel(
             )
         }
     }
+
+    fun toggleKeepScreenOn() {
+        viewModelScope.launch {
+            val current = uiState.value
+            repository.savePreferences(
+                currentPrefsSnapshot(current).copy(keepScreenOn = !current.keepScreenOn)
+            )
+        }
+    }
+
+    fun setWeightUnit(newUnit: WeightUnit) {
+        val current = uiState.value
+        val oldUnit = current.weightUnit
+        if (oldUnit == newUnit) return
+
+        // Convert any in-progress active workout input strings so values stay equivalent
+        _activeWorkout.update { state ->
+            state?.copy(
+                exercises = state.exercises.map { entry ->
+                    entry.copy(
+                        sets = entry.sets.map { s ->
+                            val parsed = DecimalInputUtils.parseDecimalOrNull(s.weightKg)
+                            if (parsed == null) s
+                            else {
+                                val kg = WeightUnitConverter.toKg(parsed, oldUnit)
+                                s.copy(weightKg = WeightUnitConverter.formatFromKg(kg, newUnit))
+                            }
+                        }
+                    )
+                }
+            )
+        }
+        scheduleDraftSave()
+
+        viewModelScope.launch {
+            repository.savePreferences(
+                currentPrefsSnapshot(current).copy(weightUnitName = newUnit.name)
+            )
+        }
+    }
+
+    fun saveCalculatorProfile(profile: CalculatorProfile) {
+        viewModelScope.launch {
+            val current = uiState.value
+            val sanitized = profile.copy(
+                weightKg = profile.weightKg.coerceIn(25f, 300f),
+                heightCm = profile.heightCm.coerceIn(100f, 240f),
+                ageYears = profile.ageYears.coerceIn(12, 99)
+            )
+            if (sanitized == current.calculatorProfile) return@launch
+            repository.savePreferences(
+                currentPrefsSnapshot(current).copy(
+                    calcWeightKg = sanitized.weightKg,
+                    calcHeightCm = sanitized.heightCm,
+                    calcAgeYears = sanitized.ageYears,
+                    calcSexName = sanitized.sexName,
+                    calcActivityName = sanitized.activityName
+                )
+            )
+        }
+    }
+
+    fun updateMealTimeOverride(goal: TrainingGoal, slotIndex: Int, hour24: Int, minute: Int) {
+        viewModelScope.launch {
+            val current = uiState.value
+            val updated = current.mealTimeOverrides.toMutableMap()
+            updated[MealTimeOverridesCodec.keyFor(goal, slotIndex)] =
+                hour24.coerceIn(0, 23) to minute.coerceIn(0, 59)
+            repository.savePreferences(
+                currentPrefsSnapshot(current).copy(
+                    mealTimeOverridesJson = MealTimeOverridesCodec.encode(updated)
+                )
+            )
+        }
+    }
+
+    fun resetMealTimeOverrides(goal: TrainingGoal) {
+        viewModelScope.launch {
+            val current = uiState.value
+            val prefix = "${goal.name}_"
+            val updated = current.mealTimeOverrides.filterKeys { !it.startsWith(prefix) }
+            repository.savePreferences(
+                currentPrefsSnapshot(current).copy(
+                    mealTimeOverridesJson = MealTimeOverridesCodec.encode(updated)
+                )
+            )
+        }
+    }
+
+    fun saveCustomProgram(program: HypertrophyProgram) {
+        viewModelScope.launch {
+            repository.saveCustomProgram(program)
+            val current = uiState.value
+            repository.savePreferences(
+                currentPrefsSnapshot(current).copy(
+                    selectedProgramId = program.id,
+                    selectedGoalName = program.goal.name
+                )
+            )
+        }
+    }
+
+    fun deleteCustomProgram(programId: String) {
+        viewModelScope.launch {
+            repository.deleteCustomProgram(programId)
+        }
+    }
+
+    fun getProgramById(programId: String): HypertrophyProgram? =
+        uiState.value.allPrograms.find { it.id == programId }
 
     fun addBodyWeight(weightKg: Float, note: String = "") {
         if (weightKg !in 25f..300f) return
@@ -425,9 +641,11 @@ class HiperGymViewModel(
     }
 
     fun adjustWaterGlasses(delta: Int) {
+        refreshTodayDate()
         viewModelScope.launch {
-            val current = uiState.value.todayHabit
-            val key = current.dateKey.ifBlank { todayDateKey() }
+            val key = _currentDateKey.value
+            val current = uiState.value.todayHabit.takeIf { it.dateKey == key }
+                ?: DailyHabitStatus(dateKey = key)
             repository.saveDailyHabit(
                 current.copy(
                     dateKey = key,
@@ -438,9 +656,11 @@ class HiperGymViewModel(
     }
 
     fun toggleCreatineTaken() {
+        refreshTodayDate()
         viewModelScope.launch {
-            val current = uiState.value.todayHabit
-            val key = current.dateKey.ifBlank { todayDateKey() }
+            val key = _currentDateKey.value
+            val current = uiState.value.todayHabit.takeIf { it.dateKey == key }
+                ?: DailyHabitStatus(dateKey = key)
             repository.saveDailyHabit(
                 current.copy(
                     dateKey = key,
@@ -451,9 +671,11 @@ class HiperGymViewModel(
     }
 
     fun toggleProteinGoalMet() {
+        refreshTodayDate()
         viewModelScope.launch {
-            val current = uiState.value.todayHabit
-            val key = current.dateKey.ifBlank { todayDateKey() }
+            val key = _currentDateKey.value
+            val current = uiState.value.todayHabit.takeIf { it.dateKey == key }
+                ?: DailyHabitStatus(dateKey = key)
             repository.saveDailyHabit(
                 current.copy(
                     dateKey = key,
@@ -468,8 +690,17 @@ class HiperGymViewModel(
         return LocalBackupManager.toJson(snapshot)
     }
 
+    fun buildHistoryCsv(): String {
+        val state = uiState.value
+        return CsvExporter.exportWorkoutsToCsv(state.workoutHistory, state.weightUnit)
+    }
+
     fun reportBackupExportSuccess() {
         _backupStatusMessage.value = "Copia de seguridad guardada correctamente."
+    }
+
+    fun reportCsvExportSuccess() {
+        _backupStatusMessage.value = "Historial exportado en formato CSV correctamente."
     }
 
     fun restoreFromBackupJson(jsonText: String) {
@@ -478,10 +709,13 @@ class HiperGymViewModel(
                 val snapshot = LocalBackupManager.fromJson(jsonText)
                 repository.restoreLocalSnapshot(snapshot)
             }.onSuccess { summary ->
+                val customPart = if (summary.customProgramsCount > 0) {
+                    ", ${summary.customProgramsCount} rutinas propias"
+                } else ""
                 _backupStatusMessage.value =
-                    "Respaldo restaurado: ${summary.workoutsCount} sesiones, ${summary.weightsCount} pesajes, ${summary.measurementsCount} medidas."
+                    "Respaldo restaurado: ${summary.workoutsCount} sesiones, ${summary.weightsCount} pesajes, ${summary.measurementsCount} medidas$customPart."
             }.onFailure {
-                _backupStatusMessage.value = "No se pudo leer el archivo de respaldo seleccionado."
+                _backupStatusMessage.value = "No se pudo leer el archivo de respaldo seleccionado. Tus datos actuales se mantuvieron intactos."
             }
         }
     }
@@ -534,21 +768,28 @@ class HiperGymViewModel(
     fun observeRecentSetsForExercise(exerciseId: String): Flow<List<LoggedSet>> =
         repository.observeRecentSetsForExercise(exerciseId)
 
-    fun logStandaloneExerciseSet(exercise: Exercise, weightKg: Float, reps: Int, startRestSeconds: Int = 90) {
+    fun logStandaloneExerciseSet(
+        exercise: Exercise,
+        weightKg: Float,
+        reps: Int,
+        startRestSeconds: Int = 90,
+        setType: SetType = SetType.NORMAL
+    ) {
         if (reps <= 0 || weightKg < 0f) return
         viewModelScope.launch {
-            repository.logStandaloneSet(exercise, weightKg, reps)
+            repository.logStandaloneSet(exercise, weightKg, reps, setType)
             startRestTimer(startRestSeconds)
         }
     }
 
     fun startWorkout(program: HypertrophyProgram, day: WorkoutDay) {
         viewModelScope.launch {
+            val unit = uiState.value.weightUnit
             val entries = day.exercises.mapNotNull { routineEx ->
                 val ex = repository.getExerciseById(routineEx.exerciseId) ?: return@mapNotNull null
                 val lastSet = repository.getLastSetForExercise(ex.id)
-                val lastWeight = lastSet?.first ?: ex.defaultWeightKg
-                val defaultWeightText = ProgressiveOverloadAnalyzer.formatKg(lastWeight)
+                val lastWeightKg = lastSet?.first ?: ex.defaultWeightKg
+                val defaultWeightText = WeightUnitConverter.formatFromKg(lastWeightKg, unit)
                 val defaultReps = routineEx.targetReps.substringBefore("-").trim().ifEmpty { "10" }
                 val suggestion = lastSet?.let { (prevW, prevR) ->
                     ProgressiveOverloadAnalyzer.computeOverloadSuggestion(
@@ -563,7 +804,8 @@ class HiperGymViewModel(
                         setNumber = idx,
                         weightKg = defaultWeightText,
                         reps = defaultReps,
-                        isCompleted = false
+                        isCompleted = false,
+                        setType = SetType.NORMAL
                     )
                 }
                 ActiveExerciseEntry(
@@ -576,20 +818,24 @@ class HiperGymViewModel(
                 )
             }
 
-            _activeWorkout.value = ActiveWorkoutState(
+            val startedAt = System.currentTimeMillis()
+            val newState = ActiveWorkoutState(
                 programId = program.id,
                 programName = program.name,
                 dayId = day.id,
                 dayTitle = day.title,
-                startedAtMillis = System.currentTimeMillis(),
+                startedAtMillis = startedAt,
                 exercises = entries,
                 expandedExerciseId = entries.firstOrNull()?.exercise?.id
             )
-            startElapsedTicker()
+            _activeWorkout.value = newState
+            repository.saveActiveWorkoutDraft(newState)
+            startElapsedTicker(startedAt)
         }
     }
 
     fun applyOverloadSuggestion(exerciseId: String) {
+        val unit = uiState.value.weightUnit
         _activeWorkout.update { state ->
             state?.copy(
                 exercises = state.exercises.map { entry ->
@@ -597,17 +843,19 @@ class HiperGymViewModel(
                     if (entry.exercise.id != exerciseId || suggestion == null) {
                         entry
                     } else {
-                        val wText = ProgressiveOverloadAnalyzer.formatKg(suggestion.suggestedWeightKg)
+                        val wText = WeightUnitConverter.formatFromKg(suggestion.suggestedWeightKg, unit)
                         val rText = suggestion.suggestedReps.toString()
                         entry.copy(
                             sets = entry.sets.map { s ->
-                                if (s.isCompleted) s else s.copy(weightKg = wText, reps = rText)
+                                if (s.isCompleted || s.setType == SetType.WARMUP) s
+                                else s.copy(weightKg = wText, reps = rText)
                             }
                         )
                     }
                 }
             )
         }
+        scheduleDraftSave()
     }
 
     fun getExerciseAlternatives(exercise: Exercise): List<Exercise> {
@@ -622,9 +870,10 @@ class HiperGymViewModel(
         viewModelScope.launch {
             val current = _activeWorkout.value ?: return@launch
             val oldEntry = current.exercises.find { it.exercise.id == oldExerciseId } ?: return@launch
+            val unit = uiState.value.weightUnit
             val lastSet = repository.getLastSetForExercise(newExercise.id)
-            val lastWeight = lastSet?.first ?: newExercise.defaultWeightKg
-            val weightText = ProgressiveOverloadAnalyzer.formatKg(lastWeight)
+            val lastWeightKg = lastSet?.first ?: newExercise.defaultWeightKg
+            val weightText = WeightUnitConverter.formatFromKg(lastWeightKg, unit)
             val defaultReps = oldEntry.targetReps.substringBefore("-").trim().ifEmpty { "10" }
             val suggestion = lastSet?.let { (prevW, prevR) ->
                 ProgressiveOverloadAnalyzer.computeOverloadSuggestion(
@@ -653,6 +902,7 @@ class HiperGymViewModel(
                     }
                 )
             }
+            scheduleDraftSave()
         }
     }
 
@@ -664,20 +914,71 @@ class HiperGymViewModel(
         }
     }
 
-    fun updateSetValues(exerciseId: String, setNumber: Int, weightKg: String, reps: String) {
+    fun updateSetValues(exerciseId: String, setNumber: Int, weightText: String, reps: String) {
         _activeWorkout.update { state ->
             state?.copy(
                 exercises = state.exercises.map { ex ->
                     if (ex.exercise.id != exerciseId) ex
                     else ex.copy(
                         sets = ex.sets.map { s ->
-                            if (s.setNumber == setNumber) s.copy(weightKg = weightKg, reps = reps)
+                            if (s.setNumber == setNumber) s.copy(weightKg = weightText, reps = reps)
                             else s
                         }
                     )
                 }
             )
         }
+        scheduleDraftSave()
+    }
+
+    fun cycleSetType(exerciseId: String, setNumber: Int) {
+        _activeWorkout.update { state ->
+            state?.copy(
+                exercises = state.exercises.map { ex ->
+                    if (ex.exercise.id != exerciseId) ex
+                    else ex.copy(
+                        sets = ex.sets.map { s ->
+                            if (s.setNumber == setNumber) s.copy(setType = s.setType.next())
+                            else s
+                        }
+                    )
+                }
+            )
+        }
+        scheduleDraftSave()
+    }
+
+    fun copyFirstCompletedOrPreviousSet(exerciseId: String) {
+        _activeWorkout.update { state ->
+            state?.copy(
+                exercises = state.exercises.map { ex ->
+                    if (ex.exercise.id != exerciseId) ex
+                    else {
+                        val template = ex.sets.lastOrNull { it.isCompleted } ?: ex.sets.firstOrNull()
+                        if (template == null) ex
+                        else ex.copy(
+                            sets = ex.sets.map { s ->
+                                if (s.isCompleted || s.setType == SetType.WARMUP) s
+                                else s.copy(weightKg = template.weightKg, reps = template.reps)
+                            }
+                        )
+                    }
+                }
+            )
+        }
+        scheduleDraftSave()
+    }
+
+    fun updateExerciseNotes(exerciseId: String, notes: String) {
+        _activeWorkout.update { state ->
+            state?.copy(
+                exercises = state.exercises.map { ex ->
+                    if (ex.exercise.id != exerciseId) ex
+                    else ex.copy(notes = notes.take(240))
+                }
+            )
+        }
+        scheduleDraftSave()
     }
 
     fun toggleSetCompleted(exerciseId: String, setNumber: Int) {
@@ -690,7 +991,13 @@ class HiperGymViewModel(
                         sets = ex.sets.map { s ->
                             if (s.setNumber == setNumber) {
                                 val nextCompleted = !s.isCompleted
-                                if (nextCompleted) startedRestSeconds = ex.restSeconds
+                                if (nextCompleted) {
+                                    startedRestSeconds = if (s.setType == SetType.WARMUP) {
+                                        minOf(60, ex.restSeconds)
+                                    } else {
+                                        ex.restSeconds
+                                    }
+                                }
                                 s.copy(isCompleted = nextCompleted)
                             } else s
                         }
@@ -698,10 +1005,11 @@ class HiperGymViewModel(
                 }
             )
         }
+        scheduleDraftSave()
         startedRestSeconds?.let { startRestTimer(it) }
     }
 
-    fun addSetToExercise(exerciseId: String) {
+    fun addSetToExercise(exerciseId: String, setType: SetType = SetType.NORMAL) {
         _activeWorkout.update { state ->
             state?.copy(
                 exercises = state.exercises.map { ex ->
@@ -714,13 +1022,15 @@ class HiperGymViewModel(
                                 setNumber = nextNum,
                                 weightKg = last?.weightKg ?: "20",
                                 reps = last?.reps ?: "10",
-                                isCompleted = false
+                                isCompleted = false,
+                                setType = setType
                             )
                         )
                     }
                 }
             )
         }
+        scheduleDraftSave()
     }
 
     fun removeLastSetFromExercise(exerciseId: String) {
@@ -732,6 +1042,7 @@ class HiperGymViewModel(
                 }
             )
         }
+        scheduleDraftSave()
     }
 
     fun startRestTimer(seconds: Int) {
@@ -739,41 +1050,66 @@ class HiperGymViewModel(
         val target = max(15, seconds)
         _restTotal.value = target
         _restRemaining.value = target
-        launchRestLoop()
+        val endMs = System.currentTimeMillis() + target * 1000L
+        _restEndTimeMillis.value = endMs
+        launchRestLoop(endMs)
     }
 
     fun pauseRestTimer() {
         restTimerJob?.cancel()
+        val endMs = _restEndTimeMillis.value
+        if (endMs != null) {
+            _restRemaining.value = ceil((endMs - System.currentTimeMillis()) / 1000.0)
+                .toInt()
+                .coerceAtLeast(0)
+        }
+        _restEndTimeMillis.value = null
         _isRestRunning.value = false
     }
 
     fun resumeRestTimer() {
-        if (_restRemaining.value <= 0) {
-            _restRemaining.value = _restTotal.value
-        }
-        launchRestLoop()
+        val secs = if (_restRemaining.value <= 0) _restTotal.value else _restRemaining.value
+        _restRemaining.value = secs
+        val endMs = System.currentTimeMillis() + secs * 1000L
+        _restEndTimeMillis.value = endMs
+        launchRestLoop(endMs)
     }
 
-    private fun launchRestLoop() {
+    private fun launchRestLoop(endTimeMillis: Long) {
         restTimerJob?.cancel()
         _isRestRunning.value = true
         restTimerJob = viewModelScope.launch {
-            while (_restRemaining.value > 0) {
-                delay(1000L)
-                _restRemaining.value = (_restRemaining.value - 1).coerceAtLeast(0)
+            while (true) {
+                val remaining = ceil((endTimeMillis - System.currentTimeMillis()) / 1000.0)
+                    .toInt()
+                    .coerceAtLeast(0)
+                _restRemaining.value = remaining
+                if (remaining <= 0) break
+                delay(250L)
             }
             _isRestRunning.value = false
+            _restEndTimeMillis.value = null
             _restFinishedEvent.tryEmit(Unit)
         }
     }
 
     fun adjustRestTimer(deltaSeconds: Int) {
-        val updated = (_restRemaining.value + deltaSeconds).coerceAtLeast(0)
+        val currentRem = _restEndTimeMillis.value?.let { endMs ->
+            ceil((endMs - System.currentTimeMillis()) / 1000.0).toInt().coerceAtLeast(0)
+        } ?: _restRemaining.value
+
+        val updated = (currentRem + deltaSeconds).coerceAtLeast(0)
         _restRemaining.value = updated
         if (updated > _restTotal.value) _restTotal.value = updated
+
         if (updated == 0) {
             restTimerJob?.cancel()
             _isRestRunning.value = false
+            _restEndTimeMillis.value = null
+        } else if (_isRestRunning.value) {
+            val newEnd = System.currentTimeMillis() + updated * 1000L
+            _restEndTimeMillis.value = newEnd
+            launchRestLoop(newEnd)
         }
     }
 
@@ -781,19 +1117,29 @@ class HiperGymViewModel(
         restTimerJob?.cancel()
         _restRemaining.value = 0
         _isRestRunning.value = false
+        _restEndTimeMillis.value = null
     }
 
     fun toggleStopwatch() {
         if (_isStopwatchRunning.value) {
             stopwatchJob?.cancel()
+            val started = stopwatchStartedAtMillis
+            if (started != null) {
+                stopwatchAccumulatedSeconds += ((System.currentTimeMillis() - started) / 1000L).coerceAtLeast(0L)
+                _stopwatchSeconds.value = stopwatchAccumulatedSeconds
+            }
+            stopwatchStartedAtMillis = null
             _isStopwatchRunning.value = false
         } else {
             stopwatchJob?.cancel()
+            val started = System.currentTimeMillis()
+            stopwatchStartedAtMillis = started
             _isStopwatchRunning.value = true
             stopwatchJob = viewModelScope.launch {
                 while (true) {
-                    delay(1000L)
-                    _stopwatchSeconds.value += 1L
+                    val elapsed = ((System.currentTimeMillis() - started) / 1000L).coerceAtLeast(0L)
+                    _stopwatchSeconds.value = stopwatchAccumulatedSeconds + elapsed
+                    delay(250L)
                 }
             }
         }
@@ -801,48 +1147,49 @@ class HiperGymViewModel(
 
     fun resetStopwatch() {
         stopwatchJob?.cancel()
+        stopwatchAccumulatedSeconds = 0L
+        stopwatchStartedAtMillis = null
         _isStopwatchRunning.value = false
         _stopwatchSeconds.value = 0L
     }
 
     fun finishActiveWorkout() {
         val current = _activeWorkout.value ?: return
+        val unit = uiState.value.weightUnit
         val completedSets = current.exercises.flatMap { entry ->
             entry.sets.filter { it.isCompleted }.map { set ->
-                val weight = set.weightKg.toFloatOrNull() ?: 0f
-                val reps = set.reps.toIntOrNull() ?: 0
+                val rawWeight = DecimalInputUtils.parseDecimalOrNull(set.weightKg) ?: 0f
+                val weightKg = WeightUnitConverter.toKg(rawWeight, unit)
+                val reps = set.reps.trim().toIntOrNull() ?: 0
                 LoggedSet(
                     exerciseId = entry.exercise.id,
                     exerciseName = entry.exercise.name,
                     primaryMuscle = entry.exercise.primaryMuscle,
                     setNumber = set.setNumber,
-                    weightKg = weight,
-                    reps = reps
+                    weightKg = weightKg,
+                    reps = reps,
+                    setType = set.setType
                 )
             }
         }
 
-        val setsToSave = if (completedSets.isNotEmpty()) {
-            completedSets
-        } else {
-            // If user taps finish before checking boxes, save first set of each exercise as quick log or skip empty
-            emptyList()
-        }
-
-        val durationMinutes = max(1, (_elapsedSeconds.value / 60L).toInt())
-        val totalVolume = setsToSave.sumOf { (it.weightKg * it.reps).toDouble() }.toFloat()
+        val effectiveSets = completedSets.filter { it.setType.countsAsEffective }
+        val elapsedSec = ((System.currentTimeMillis() - current.startedAtMillis) / 1000L)
+            .coerceAtLeast(_elapsedSeconds.value)
+        val durationMinutes = max(1, (elapsedSec / 60L).toInt())
+        val totalVolume = effectiveSets.sumOf { (it.weightKg * it.reps).toDouble() }.toFloat()
         val log = WorkoutLog(
             programName = current.programName,
             dayTitle = current.dayTitle,
             completedAtMillis = System.currentTimeMillis(),
             durationMinutes = durationMinutes,
             totalVolumeKg = totalVolume,
-            totalSets = setsToSave.size,
-            sets = setsToSave
+            totalSets = effectiveSets.size,
+            sets = completedSets
         )
 
         viewModelScope.launch {
-            if (setsToSave.isNotEmpty()) {
+            if (completedSets.isNotEmpty()) {
                 repository.saveWorkoutLog(log)
                 _lastCompletedSummary.value = log
             }
@@ -864,22 +1211,36 @@ class HiperGymViewModel(
         }
     }
 
+    private fun scheduleDraftSave() {
+        draftSaveJob?.cancel()
+        val snapshot = _activeWorkout.value ?: return
+        draftSaveJob = viewModelScope.launch {
+            delay(250L)
+            runCatching { repository.saveActiveWorkoutDraft(snapshot) }
+        }
+    }
+
     private fun clearActiveWorkout() {
+        draftSaveJob?.cancel()
         elapsedTimerJob?.cancel()
         restTimerJob?.cancel()
         _activeWorkout.value = null
         _elapsedSeconds.value = 0L
         _restRemaining.value = 0
         _isRestRunning.value = false
+        _restEndTimeMillis.value = null
+        viewModelScope.launch {
+            runCatching { repository.clearActiveWorkoutDraft() }
+        }
     }
 
-    private fun startElapsedTicker() {
+    private fun startElapsedTicker(startedAtMillis: Long) {
         elapsedTimerJob?.cancel()
-        _elapsedSeconds.value = 0L
+        _elapsedSeconds.value = ((System.currentTimeMillis() - startedAtMillis) / 1000L).coerceAtLeast(0L)
         elapsedTimerJob = viewModelScope.launch {
             while (true) {
+                _elapsedSeconds.value = ((System.currentTimeMillis() - startedAtMillis) / 1000L).coerceAtLeast(0L)
                 delay(1000L)
-                _elapsedSeconds.value += 1L
             }
         }
     }
@@ -890,10 +1251,13 @@ class HiperGymViewModel(
     ): ProgressStats {
         val targetSets = (selectedProgram?.weeklyMuscleSets?.values?.sum() ?: 80).coerceAtLeast(1)
         val targetSessions = (selectedProgram?.daysPerWeek ?: 6).coerceAtLeast(1)
-        val weekStartMillis = currentWeekStartMillis()
+        val weekStartMillis = DecimalInputUtils.weekStartMondayMillis(System.currentTimeMillis())
 
         val thisWeekLogs = history.filter { it.completedAtMillis >= weekStartMillis }
-        val weeklySets = thisWeekLogs.sumOf { it.totalSets }
+        val weeklySets = thisWeekLogs.sumOf { log ->
+            if (log.sets.isNotEmpty()) log.sets.count { it.setType.countsAsEffective }
+            else log.totalSets
+        }
         val weeklySessions = thisWeekLogs.count { it.programName != "Seguimiento Individual" }
             .let { fullSessions ->
                 if (fullSessions > 0) fullSessions else if (thisWeekLogs.isNotEmpty()) 1 else 0
@@ -910,13 +1274,23 @@ class HiperGymViewModel(
             )
         }
 
-        val totalVolume = history.sumOf { it.totalVolumeKg.toDouble() }.toFloat()
-        val totalSets = history.sumOf { it.totalSets }
+        val totalVolume = history.sumOf { log ->
+            if (log.sets.isNotEmpty()) {
+                log.sets.filter { it.setType.countsAsEffective }
+                    .sumOf { (it.weightKg * it.reps).toDouble() }
+            } else {
+                log.totalVolumeKg.toDouble()
+            }
+        }.toFloat()
+        val totalSets = history.sumOf { log ->
+            if (log.sets.isNotEmpty()) log.sets.count { it.setType.countsAsEffective }
+            else log.totalSets
+        }
         val muscleCounts = mutableMapOf<MuscleGroup, Int>()
         val prByExercise = mutableMapOf<String, PersonalRecord>()
 
         history.forEach { log ->
-            log.sets.forEach { set ->
+            log.sets.filter { it.setType.countsAsEffective }.forEach { set ->
                 muscleCounts[set.primaryMuscle] = (muscleCounts[set.primaryMuscle] ?: 0) + 1
                 val setVol = set.weightKg * set.reps
                 val existing = prByExercise[set.exerciseId]
@@ -949,18 +1323,6 @@ class HiperGymViewModel(
         )
     }
 
-    private fun currentWeekStartMillis(): Long {
-        val cal = java.util.Calendar.getInstance().apply {
-            firstDayOfWeek = java.util.Calendar.MONDAY
-            set(java.util.Calendar.DAY_OF_WEEK, java.util.Calendar.MONDAY)
-            set(java.util.Calendar.HOUR_OF_DAY, 0)
-            set(java.util.Calendar.MINUTE, 0)
-            set(java.util.Calendar.SECOND, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
-        }
-        return cal.timeInMillis
-    }
-
     private fun filterProgramsByQuery(
         programs: List<HypertrophyProgram>,
         rawQuery: String
@@ -989,16 +1351,7 @@ class HiperGymViewModel(
         }
     }
 
-    private fun todayDateKey(): String {
-        val cal = java.util.Calendar.getInstance()
-        return String.format(
-            java.util.Locale.US,
-            "%04d-%02d-%02d",
-            cal.get(java.util.Calendar.YEAR),
-            cal.get(java.util.Calendar.MONTH) + 1,
-            cal.get(java.util.Calendar.DAY_OF_MONTH)
-        )
-    }
+    private fun todayDateKey(): String = DecimalInputUtils.formatDateKey(System.currentTimeMillis())
 
     private data class TrackingSnapshot(
         val bodyWeights: List<BodyWeightEntry>,
@@ -1006,6 +1359,13 @@ class HiperGymViewModel(
         val todayHabit: DailyHabitStatus,
         val backupStatusMessage: String?,
         val updateCheckState: AppUpdateUiState
+    )
+
+    private data class DataSnapshot(
+        val prefs: UserPreferenceEntity,
+        val history: List<WorkoutLog>,
+        val customPrograms: List<HypertrophyProgram>,
+        val tracking: TrackingSnapshot
     )
 
     private data class FilterSnapshot(
@@ -1016,11 +1376,19 @@ class HiperGymViewModel(
         val showAllGoals: Boolean
     )
 
+    private data class RestSnapshot(
+        val remaining: Int,
+        val total: Int,
+        val isRunning: Boolean,
+        val endTimeMillis: Long?
+    )
+
     private data class TimerSnapshot(
         val elapsed: Long,
         val restRemaining: Int,
         val restTotal: Int,
         val isRestRunning: Boolean,
+        val restEndTimeMillis: Long?,
         val stopwatchSeconds: Long,
         val isStopwatchRunning: Boolean
     )

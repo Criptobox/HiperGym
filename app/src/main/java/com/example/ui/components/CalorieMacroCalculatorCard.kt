@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,27 +46,75 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.CalculatorProfile
 import com.example.domain.model.TrainingGoal
 import com.example.domain.util.ActivityLevel
 import com.example.domain.util.BiologicalSex
 import com.example.domain.util.CalorieMacroCalculator
+import com.example.domain.util.DecimalInputUtils
+import com.example.domain.util.WeightUnitConverter
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.delay
 
 @Composable
 fun CalorieMacroCalculatorCard(
     goal: TrainingGoal,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    savedProfile: CalculatorProfile = CalculatorProfile(),
+    prefsLoaded: Boolean = false,
+    latestBodyWeightKg: Float? = null,
+    onProfileChanged: (CalculatorProfile) -> Unit = {}
 ) {
     var expanded by rememberSaveable { mutableStateOf(true) }
-    var weightText by rememberSaveable { mutableStateOf("70") }
-    var heightText by rememberSaveable { mutableStateOf("172") }
-    var ageText by rememberSaveable { mutableStateOf("26") }
-    var sex by rememberSaveable { mutableStateOf(BiologicalSex.MALE) }
-    var activity by rememberSaveable { mutableStateOf(ActivityLevel.MODERATE) }
+    var hydrated by rememberSaveable { mutableStateOf(false) }
+    var weightText by rememberSaveable { mutableStateOf(WeightUnitConverter.formatValue(savedProfile.weightKg)) }
+    var heightText by rememberSaveable { mutableStateOf(savedProfile.heightCm.toInt().toString()) }
+    var ageText by rememberSaveable { mutableStateOf(savedProfile.ageYears.toString()) }
+    var sex by rememberSaveable {
+        mutableStateOf(
+            runCatching { BiologicalSex.valueOf(savedProfile.sexName) }.getOrDefault(BiologicalSex.MALE)
+        )
+    }
+    var activity by rememberSaveable {
+        mutableStateOf(
+            runCatching { ActivityLevel.valueOf(savedProfile.activityName) }.getOrDefault(ActivityLevel.MODERATE)
+        )
+    }
 
-    val parsedWeight = weightText.toFloatOrNull() ?: 70f
-    val parsedHeight = heightText.toFloatOrNull() ?: 172f
-    val parsedAge = ageText.toIntOrNull() ?: 26
+    LaunchedEffect(prefsLoaded) {
+        if (prefsLoaded && !hydrated) {
+            weightText = WeightUnitConverter.formatValue(savedProfile.weightKg)
+            heightText = savedProfile.heightCm.toInt().toString()
+            ageText = savedProfile.ageYears.toString()
+            sex = runCatching { BiologicalSex.valueOf(savedProfile.sexName) }
+                .getOrDefault(BiologicalSex.MALE)
+            activity = runCatching { ActivityLevel.valueOf(savedProfile.activityName) }
+                .getOrDefault(ActivityLevel.MODERATE)
+            hydrated = true
+        }
+    }
+
+    val parsedWeight = DecimalInputUtils.parseDecimalOrNull(weightText) ?: savedProfile.weightKg
+    val parsedHeight = DecimalInputUtils.parseDecimalOrNull(heightText) ?: savedProfile.heightCm
+    val parsedAge = ageText.toIntOrNull() ?: savedProfile.ageYears
+
+    LaunchedEffect(weightText, heightText, ageText, sex, activity, hydrated) {
+        if (!hydrated) return@LaunchedEffect
+        val w = DecimalInputUtils.parseDecimalOrNull(weightText) ?: return@LaunchedEffect
+        val h = DecimalInputUtils.parseDecimalOrNull(heightText) ?: return@LaunchedEffect
+        val a = ageText.toIntOrNull() ?: return@LaunchedEffect
+        if (w !in 25f..300f || h !in 100f..240f || a !in 12..99) return@LaunchedEffect
+        delay(400L)
+        onProfileChanged(
+            CalculatorProfile(
+                weightKg = w,
+                heightCm = h,
+                ageYears = a,
+                sexName = sex.name,
+                activityName = activity.name
+            )
+        )
+    }
 
     val result = remember(parsedWeight, parsedHeight, parsedAge, sex, activity, goal) {
         CalorieMacroCalculator.calculate(
@@ -173,7 +222,7 @@ fun CalorieMacroCalculatorCard(
                         OutlinedTextField(
                             value = weightText,
                             onValueChange = { raw ->
-                                weightText = raw.filter { it.isDigit() || it == '.' }.take(5)
+                                weightText = DecimalInputUtils.sanitizeDecimalInput(raw, maxLength = 5)
                             },
                             label = { Text("Peso (kg)") },
                             singleLine = true,
@@ -209,6 +258,24 @@ fun CalorieMacroCalculatorCard(
                                 .weight(0.85f)
                                 .testTag("calc_age_input")
                         )
+                    }
+
+                    if (latestBodyWeightKg != null && kotlin.math.abs(parsedWeight - latestBodyWeightKg) >= 0.1f) {
+                        val formattedLatest = WeightUnitConverter.formatValue(latestBodyWeightKg)
+                        Surface(
+                            onClick = { weightText = formattedLatest },
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("calc_sync_latest_weight_chip")
+                        ) {
+                            Text(
+                                text = "Usar mi último pesaje: $formattedLatest kg",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
 
                     // Activity level chips
