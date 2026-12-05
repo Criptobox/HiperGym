@@ -1,0 +1,6 @@
+{
+  "name": "HiperGym",
+  "description": "Rutinas de hipertrofia muscular sin login con ilustraciones animadas de ejercicios y seguimiento de series.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,87 @@
+name: Compilar APK HiperGym
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Test y Compilar APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Preparar debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+
+      - name: Calcular versión de la release
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            VERSION_NAME="${TAG_NAME#v}"
+            VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          else
+            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+            TAG_NAME="v${VERSION_NAME}"
+            VERSION_CODE="${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Dar permisos a gradlew
+        run: chmod +x gradlew
+
+      - name: Ejecutar pruebas unitarias
+        run: ./gradlew :app:testDebugUnitTest --tests com.example.ExampleUnitTest
+
+      - name: Compilar APK
+        run: |
+          ./gradlew assembleDebug \
+            -PappVersionName="${{ steps.meta.outputs.version_name }}" \
+            -PappVersionCode="${{ steps.meta.outputs.version_code }}"
+
+      - name: Preparar APK para publicación
+        run: |
+          mkdir -p build/release-apks
+          cp app/build/outputs/apk/debug/app-debug.apk "build/release-apks/HiperGym-${{ steps.meta.outputs.tag_name }}.apk"
+
+      - name: Subir APK como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: HiperGym-${{ steps.meta.outputs.tag_name }}-APK
+          path: build/release-apks/*.apk
+
+      - name: Publicar Release en GitHub con el APK
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: HiperGym ${{ steps.meta.outputs.tag_name }}
+          generate_release_notes: true
+          files: build/release-apks/*.apk

@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">HiperGym</string>
+    <string name="nav_routines">Rutinas</string>
+    <string name="nav_exercises">Ejercicios</string>
+    <string name="nav_nutrition">Comidas</string>
+    <string name="nav_history">Historial</string>
+    <string name="nav_progress">Progreso</string>
+    <string name="hero_badge">HIPERTROFIA · SIN LOGIN</string>
+    <string name="hero_title">Construye masa muscular real</string>
+    <string name="hero_subtitle">Rutinas basadas en ciencia, volumen óptimo y técnica animada paso a paso.</string>
+    <string name="start_workout">Iniciar Entreno</string>
+    <string name="continue_workout">Continuar Entreno</string>
+    <string name="finish_workout">Finalizar Entreno</string>
+    <string name="cancel_workout">Cancelar</string>
+    <string name="rest_timer_title">Descanso</string>
+    <string name="search_exercises_hint">Buscar ejercicio o músculo...</string>
+    <string name="no_workouts_title">Tu historial empieza hoy</string>
+    <string name="no_workouts_subtitle">Completa tu primera rutina para registrar volumen total, series efectivas y récords personales.</string>
+    <string name="history_empty_title">Sin sesiones registradas aún</string>
+    <string name="history_empty_subtitle">Registra series desde una rutina o desde el detalle de un ejercicio para comparar pesos, repeticiones y sobrecarga progresiva.</string>
+</resources>
