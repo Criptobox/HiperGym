@@ -17,9 +17,11 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import com.example.data.catalog.HypertrophyCatalog
 import com.example.ui.HiperGymViewModel
 import com.example.ui.MainUiState
 import com.example.ui.screens.ActiveWorkoutScreen
+import com.example.ui.screens.CustomRoutineBuilderScreen
 import com.example.ui.screens.ExerciseDetailTrackingScreen
 import com.example.ui.screens.ExercisesScreen
 import com.example.ui.screens.HistoryScreen
@@ -38,8 +40,16 @@ object HiperGymRoutes {
     const val ACTIVE_WORKOUT = "active_workout"
     const val ARG_EXERCISE_ID = "exerciseId"
     const val EXERCISE_DETAIL = "exercise_detail/{$ARG_EXERCISE_ID}"
+    const val ARG_PROGRAM_ID = "programId"
+    const val ARG_DUPLICATE = "duplicate"
+    const val CUSTOM_ROUTINE = "custom_routine?$ARG_PROGRAM_ID={$ARG_PROGRAM_ID}&$ARG_DUPLICATE={$ARG_DUPLICATE}"
 
     fun exerciseDetailRoute(exerciseId: String): String = "exercise_detail/$exerciseId"
+
+    fun customRoutineRoute(programId: String? = null, duplicate: Boolean = false): String {
+        val pid = programId.orEmpty()
+        return "custom_routine?$ARG_PROGRAM_ID=$pid&$ARG_DUPLICATE=$duplicate"
+    }
 }
 
 @Composable
@@ -81,6 +91,16 @@ fun HiperGymNavHost(
                     navController.navigate(HiperGymRoutes.exerciseDetailRoute(exercise.id))
                 },
                 onToggleTheme = viewModel::toggleTheme,
+                onCreateCustomRoutine = {
+                    navController.navigate(HiperGymRoutes.customRoutineRoute())
+                },
+                onEditCustomRoutine = { programId ->
+                    navController.navigate(HiperGymRoutes.customRoutineRoute(programId, duplicate = false))
+                },
+                onDuplicateRoutine = { programId ->
+                    navController.navigate(HiperGymRoutes.customRoutineRoute(programId, duplicate = true))
+                },
+                onDeleteCustomRoutine = viewModel::deleteCustomProgram,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
             )
         }
@@ -114,6 +134,9 @@ fun HiperGymNavHost(
                         restoreState = true
                     }
                 },
+                onSaveCalculatorProfile = viewModel::saveCalculatorProfile,
+                onUpdateMealTime = viewModel::updateMealTimeOverride,
+                onResetMealTimes = viewModel::resetMealTimeOverrides,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
             )
         }
@@ -175,6 +198,10 @@ fun HiperGymNavHost(
                 onOpenStats = {
                     navController.navigate(HiperGymRoutes.STATS)
                 },
+                onSetWeightUnit = viewModel::setWeightUnit,
+                onToggleKeepScreenOn = viewModel::toggleKeepScreenOn,
+                onBuildHistoryCsv = viewModel::buildHistoryCsv,
+                onCsvExportSuccess = viewModel::reportCsvExportSuccess,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
             )
         }
@@ -198,6 +225,42 @@ fun HiperGymNavHost(
             )
         }
 
+        composable(
+            route = HiperGymRoutes.CUSTOM_ROUTINE,
+            arguments = listOf(
+                navArgument(HiperGymRoutes.ARG_PROGRAM_ID) {
+                    type = NavType.StringType
+                    defaultValue = ""
+                },
+                navArgument(HiperGymRoutes.ARG_DUPLICATE) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }
+            )
+        ) { backStackEntry ->
+            val programId = backStackEntry.arguments
+                ?.getString(HiperGymRoutes.ARG_PROGRAM_ID)
+                .orEmpty()
+            val duplicate = backStackEntry.arguments
+                ?.getBoolean(HiperGymRoutes.ARG_DUPLICATE)
+                ?: false
+            val initialProgram = if (programId.isNotBlank()) {
+                viewModel.getProgramById(programId)
+            } else null
+
+            CustomRoutineBuilderScreen(
+                allExercises = HypertrophyCatalog.exercises,
+                initialProgram = initialProgram,
+                defaultGoal = uiState.selectedGoal,
+                isDuplicateMode = duplicate,
+                onBack = { navController.popBackStack() },
+                onSave = { built ->
+                    viewModel.saveCustomProgram(built)
+                    navController.popBackStack()
+                }
+            )
+        }
+
         composable(HiperGymRoutes.ACTIVE_WORKOUT) {
             ActiveWorkoutScreen(
                 uiState = uiState,
@@ -205,7 +268,11 @@ fun HiperGymNavHost(
                 onToggleAnimationPreview = viewModel::toggleExerciseAnimationPreview,
                 onUpdateSet = viewModel::updateSetValues,
                 onToggleSetComplete = viewModel::toggleSetCompleted,
-                onAddSet = viewModel::addSetToExercise,
+                onCycleSetType = viewModel::cycleSetType,
+                onCopyPreviousSet = viewModel::copyFirstCompletedOrPreviousSet,
+                onUpdateExerciseNotes = viewModel::updateExerciseNotes,
+                onToggleKeepScreenOn = viewModel::toggleKeepScreenOn,
+                onAddSet = { exerciseId -> viewModel.addSetToExercise(exerciseId) },
                 onRemoveSet = viewModel::removeLastSetFromExercise,
                 onApplyOverloadSuggestion = viewModel::applyOverloadSuggestion,
                 onGetAlternatives = viewModel::getExerciseAlternatives,

@@ -80,6 +80,30 @@ interface WorkoutDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveDailyHabit(habit: DailyHabitEntity)
 
+    @Query("SELECT * FROM active_workout_draft WHERE id = 1")
+    suspend fun getActiveWorkoutDraft(): ActiveWorkoutDraftEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveActiveWorkoutDraft(draft: ActiveWorkoutDraftEntity)
+
+    @Query("DELETE FROM active_workout_draft")
+    suspend fun clearActiveWorkoutDraft()
+
+    @Query("SELECT * FROM custom_programs ORDER BY updatedAtMillis DESC")
+    fun observeCustomPrograms(): Flow<List<CustomProgramEntity>>
+
+    @Query("SELECT * FROM custom_programs ORDER BY updatedAtMillis DESC")
+    suspend fun getAllCustomProgramsOnce(): List<CustomProgramEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomProgram(entity: CustomProgramEntity)
+
+    @Query("DELETE FROM custom_programs WHERE id = :programId")
+    suspend fun deleteCustomProgramById(programId: String)
+
+    @Query("DELETE FROM custom_programs")
+    suspend fun clearAllCustomPrograms()
+
     @Transaction
     @Query("SELECT * FROM workout_logs ORDER BY completedAtMillis DESC")
     suspend fun getAllWorkoutsWithSetsOnce(): List<WorkoutWithSets>
@@ -95,4 +119,34 @@ interface WorkoutDao {
 
     @Query("DELETE FROM daily_habits")
     suspend fun clearAllDailyHabits()
+
+    /**
+     * Atomically replaces all local data inside a single SQLite transaction so a partial failure
+     * during backup restore rolls back cleanly and never leaves the database empty.
+     */
+    @Transaction
+    suspend fun replaceAllLocalData(
+        preferences: UserPreferenceEntity,
+        workouts: List<Pair<WorkoutLogEntity, List<LoggedSetEntity>>>,
+        bodyWeights: List<BodyWeightEntity>,
+        bodyMeasurements: List<BodyMeasurementEntity>,
+        dailyHabits: List<DailyHabitEntity>,
+        customPrograms: List<CustomProgramEntity>
+    ) {
+        clearAllWorkouts()
+        clearAllBodyWeights()
+        clearAllBodyMeasurements()
+        clearAllDailyHabits()
+        clearAllCustomPrograms()
+
+        savePreferences(preferences)
+
+        workouts.forEach { (logEntity, setEntities) ->
+            insertWorkoutWithSets(logEntity, setEntities)
+        }
+        bodyWeights.forEach { insertBodyWeight(it) }
+        bodyMeasurements.forEach { insertBodyMeasurement(it) }
+        dailyHabits.forEach { saveDailyHabit(it) }
+        customPrograms.forEach { upsertCustomProgram(it) }
+    }
 }

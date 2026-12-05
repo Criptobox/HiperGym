@@ -5,6 +5,7 @@ import com.example.domain.model.Exercise
 import com.example.domain.model.LoggedSet
 import com.example.domain.model.MuscleGroup
 import com.example.domain.model.OverloadSuggestion
+import com.example.domain.model.SetType
 import com.example.domain.model.WorkoutLog
 import kotlin.math.abs
 
@@ -14,6 +15,15 @@ enum class OverloadTrend {
     DECREASED,
     BASELINE
 }
+
+data class PlateauAlert(
+    val exerciseId: String,
+    val exerciseName: String,
+    val primaryMuscle: MuscleGroup,
+    val stalledSessionsCount: Int,
+    val topWeightKg: Float,
+    val recommendationEs: String
+)
 
 data class ExerciseSessionRecord(
     val workoutId: Long,
@@ -165,10 +175,11 @@ object ProgressiveOverloadAnalyzer {
         return rawSessionsByExercise.values.map { rawList ->
             val recordsChronological = mutableListOf<ExerciseSessionRecord>()
             rawList.forEachIndexed { index, raw ->
-                val topWeight = raw.sets.maxOfOrNull { it.weightKg } ?: 0f
-                val totalReps = raw.sets.sumOf { it.reps }
-                val totalVolume = raw.sets.sumOf { (it.weightKg * it.reps).toDouble() }.toFloat()
-                val best1Rm = raw.sets.maxOfOrNull { estimateOneRepMax(it.weightKg, it.reps) } ?: 0f
+                val workingSets = raw.sets.filter { it.setType != SetType.WARMUP }.ifEmpty { raw.sets }
+                val topWeight = workingSets.maxOfOrNull { it.weightKg } ?: 0f
+                val totalReps = workingSets.sumOf { it.reps }
+                val totalVolume = workingSets.sumOf { (it.weightKg * it.reps).toDouble() }.toFloat()
+                val best1Rm = workingSets.maxOfOrNull { estimateOneRepMax(it.weightKg, it.reps) } ?: 0f
 
                 val prev = recordsChronological.getOrNull(index - 1)
                 val weightDelta = prev?.let { topWeight - it.topWeightKg }
@@ -258,6 +269,46 @@ object ProgressiveOverloadAnalyzer {
                 exerciseGroups = groups
             )
         }
+    }
+
+    /**
+     * Detects exercises that have NOT improved across the last [minStalledTransitions]
+     * consecutive sessions (i.e. at least minStalledTransitions + 1 total sessions, default 3 sessions).
+     */
+    fun detectPlateauExercises(
+        summaries: List<ExerciseOverloadSummary>,
+        minSessions: Int = 3
+    ): List<PlateauAlert> {
+        val threshold = minSessions.coerceAtLeast(3)
+        return summaries.mapNotNull { summary ->
+            if (summary.sessions.size < threshold) return@mapNotNull null
+            var nonImprovedCount = 0
+            for (session in summary.sessions) {
+                if (session.trend == OverloadTrend.MAINTAINED || session.trend == OverloadTrend.DECREASED) {
+                    nonImprovedCount++
+                } else {
+                    break
+                }
+            }
+            // e.g. 3 sessions without progress = baseline/improved followed by 2 MAINTAINED/DECREASED
+            val stalledTotalSessions = nonImprovedCount + 1
+            if (stalledTotalSessions < threshold) return@mapNotNull null
+            val latest = summary.sessions.first()
+            val hasDrop = summary.sessions.take(nonImprovedCount).any { it.trend == OverloadTrend.DECREASED }
+            val tip = if (hasDrop) {
+                "Tu rendimiento bajó en sesiones recientes. Considera una semana de descarga (-10 a -15% peso o -30% series) y revisa sueño/proteína."
+            } else {
+                "Llevas $stalledTotalSessions sesiones estancado. Prueba micro-carga (+1.25 kg), añadir 1 serie, descansar +30 s o rotar a una variante."
+            }
+            PlateauAlert(
+                exerciseId = summary.exerciseId,
+                exerciseName = summary.exerciseName,
+                primaryMuscle = summary.primaryMuscle,
+                stalledSessionsCount = stalledTotalSessions,
+                topWeightKg = latest.topWeightKg,
+                recommendationEs = tip
+            )
+        }.sortedByDescending { it.stalledSessionsCount }
     }
 
     private fun classifyTrend(

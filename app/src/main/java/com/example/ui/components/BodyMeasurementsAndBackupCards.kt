@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -298,7 +299,10 @@ fun LocalBackupCard(
     onExportCompleted: () -> Unit,
     onImportJson: (String) -> Unit,
     onDismissStatus: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onBuildHistoryCsv: (() -> String)? = null,
+    onCsvExportCompleted: () -> Unit = {},
+    hasWorkoutHistory: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -317,6 +321,25 @@ fun LocalBackupCard(
                     }
                 }.onSuccess {
                     onExportCompleted()
+                }
+            }
+        }
+    }
+
+    val createCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null && onBuildHistoryCsv != null) {
+            scope.launch {
+                runCatching {
+                    val csv = onBuildHistoryCsv()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(csv.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }.onSuccess {
+                    onCsvExportCompleted()
                 }
             }
         }
@@ -342,6 +365,10 @@ fun LocalBackupCard(
     val defaultFileName = remember {
         val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
         "hipergym_backup_$stamp.json"
+    }
+    val defaultCsvFileName = remember {
+        val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        "hipergym_historial_$stamp.csv"
     }
 
     Card(
@@ -450,6 +477,29 @@ fun LocalBackupCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Restaurar")
+                }
+            }
+
+            if (onBuildHistoryCsv != null) {
+                OutlinedButton(
+                    onClick = { createCsvLauncher.launch(defaultCsvFileName) },
+                    enabled = hasWorkoutHistory,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("export_csv_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.TableChart,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        if (hasWorkoutHistory) "Exportar historial a CSV (Excel)"
+                        else "Exportar CSV (sin sesiones aún)"
+                    )
                 }
             }
         }

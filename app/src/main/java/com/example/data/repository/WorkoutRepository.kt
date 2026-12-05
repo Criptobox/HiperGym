@@ -1,14 +1,17 @@
 package com.example.data.repository
 
 import com.example.data.catalog.HypertrophyCatalog
+import com.example.data.local.ActiveWorkoutDraftEntity
 import com.example.data.local.BodyMeasurementEntity
 import com.example.data.local.BodyWeightEntity
+import com.example.data.local.CustomProgramEntity
 import com.example.data.local.DailyHabitEntity
 import com.example.data.local.LoggedSetEntity
 import com.example.data.local.UserPreferenceEntity
 import com.example.data.local.WorkoutDao
 import com.example.data.local.WorkoutLogEntity
 import com.example.data.local.WorkoutWithSets
+import com.example.domain.model.ActiveWorkoutState
 import com.example.domain.model.BodyMeasurementEntry
 import com.example.domain.model.BodyWeightEntry
 import com.example.domain.model.DailyHabitStatus
@@ -16,11 +19,15 @@ import com.example.domain.model.Exercise
 import com.example.domain.model.HypertrophyProgram
 import com.example.domain.model.LoggedSet
 import com.example.domain.model.MuscleGroup
+import com.example.domain.model.SetType
 import com.example.domain.model.WorkoutLog
+import com.example.domain.util.ActiveWorkoutDraftCodec
 import com.example.domain.util.BackupRestoreSummary
+import com.example.domain.util.CustomProgramCodec
 import com.example.domain.util.LocalBackupSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 class WorkoutRepository(private val dao: WorkoutDao) {
 
@@ -37,6 +44,51 @@ class WorkoutRepository(private val dao: WorkoutDao) {
 
     suspend fun savePreferences(prefs: UserPreferenceEntity) {
         dao.savePreferences(prefs)
+    }
+
+    fun observeCustomPrograms(): Flow<List<HypertrophyProgram>> =
+        dao.observeCustomPrograms().map { entities ->
+            entities.mapNotNull { entity ->
+                CustomProgramCodec.decode(entity.programJson, ::getExerciseById)
+            }
+        }
+
+    suspend fun saveCustomProgram(program: HypertrophyProgram) {
+        val custom = program.copy(
+            isCustom = true,
+            weeklyMuscleSets = CustomProgramCodec.computeWeeklyMuscleSets(program.days, ::getExerciseById)
+        )
+        dao.upsertCustomProgram(
+            CustomProgramEntity(
+                id = custom.id,
+                name = custom.name,
+                programJson = CustomProgramCodec.encode(custom),
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteCustomProgram(programId: String) {
+        dao.deleteCustomProgramById(programId)
+    }
+
+    suspend fun loadActiveWorkoutDraft(): ActiveWorkoutState? {
+        val entity = dao.getActiveWorkoutDraft() ?: return null
+        return ActiveWorkoutDraftCodec.decode(entity.draftJson, ::getExerciseById)
+    }
+
+    suspend fun saveActiveWorkoutDraft(state: ActiveWorkoutState) {
+        dao.saveActiveWorkoutDraft(
+            ActiveWorkoutDraftEntity(
+                id = 1,
+                draftJson = ActiveWorkoutDraftCodec.encode(state),
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun clearActiveWorkoutDraft() {
+        dao.clearActiveWorkoutDraft()
     }
 
     fun observeBodyWeights(): Flow<List<BodyWeightEntry>> =
@@ -123,25 +175,7 @@ class WorkoutRepository(private val dao: WorkoutDao) {
         dao.getAllWorkoutsWithSets().map { list -> list.map { it.toDomain() } }
 
     suspend fun saveWorkoutLog(log: WorkoutLog): Long {
-        val logEntity = WorkoutLogEntity(
-            programName = log.programName,
-            dayTitle = log.dayTitle,
-            completedAtMillis = log.completedAtMillis,
-            durationMinutes = log.durationMinutes,
-            totalVolumeKg = log.totalVolumeKg,
-            totalSets = log.totalSets
-        )
-        val setEntities = log.sets.map { s ->
-            LoggedSetEntity(
-                workoutId = 0L,
-                exerciseId = s.exerciseId,
-                exerciseName = s.exerciseName,
-                primaryMuscleName = s.primaryMuscle.name,
-                setNumber = s.setNumber,
-                weightKg = s.weightKg,
-                reps = s.reps
-            )
-        }
+        val (logEntity, setEntities) = log.toEntities()
         return dao.insertWorkoutWithSets(logEntity, setEntities)
     }
 
@@ -151,12 +185,15 @@ class WorkoutRepository(private val dao: WorkoutDao) {
 
     suspend fun getLastWeightForExercise(exerciseId: String, fallback: Float): Float {
         val recent = dao.getRecentSetsForExercise(exerciseId)
-        return recent.firstOrNull()?.weightKg ?: fallback
+        val working = recent.firstOrNull { it.setTypeName != SetType.WARMUP.name }
+        return (working ?: recent.firstOrNull())?.weightKg ?: fallback
     }
 
     suspend fun getLastSetForExercise(exerciseId: String): Pair<Float, Int>? {
         val recent = dao.getRecentSetsForExercise(exerciseId)
-        val latest = recent.firstOrNull() ?: return null
+        val latest = recent.firstOrNull { it.setTypeName != SetType.WARMUP.name }
+            ?: recent.firstOrNull()
+            ?: return null
         return latest.weightKg to latest.reps
     }
 
@@ -188,89 +225,95 @@ class WorkoutRepository(private val dao: WorkoutDao) {
                 proteinGoalMet = it.proteinGoalMet
             )
         }
+        val customPrograms = dao.getAllCustomProgramsOnce().map { it.programJson }
         return LocalBackupSnapshot(
             exportedAtMillis = System.currentTimeMillis(),
             preferences = prefs,
             workouts = workouts,
             bodyWeights = weights,
             bodyMeasurements = measurements,
-            dailyHabits = habits
+            dailyHabits = habits,
+            customProgramsJson = customPrograms
         )
     }
 
     suspend fun restoreLocalSnapshot(snapshot: LocalBackupSnapshot): BackupRestoreSummary {
-        dao.clearAllWorkouts()
-        dao.clearAllBodyWeights()
-        dao.clearAllBodyMeasurements()
-        dao.clearAllDailyHabits()
+        val now = System.currentTimeMillis()
+        val workoutPairs = snapshot.workouts.map { it.copy(id = 0).toEntities() }
+        val weightEntities = snapshot.bodyWeights.map { entry ->
+            BodyWeightEntity(
+                weightKg = entry.weightKg,
+                recordedAtMillis = entry.recordedAtMillis,
+                note = entry.note
+            )
+        }
+        val measEntities = snapshot.bodyMeasurements.map { m ->
+            BodyMeasurementEntity(
+                waistCm = m.waistCm,
+                armCm = m.armCm,
+                chestCm = m.chestCm,
+                recordedAtMillis = m.recordedAtMillis
+            )
+        }
+        val habitEntities = snapshot.dailyHabits.map { h ->
+            DailyHabitEntity(
+                dateKey = h.dateKey,
+                waterGlasses = h.waterGlasses.coerceIn(0, 20),
+                creatineTaken = h.creatineTaken,
+                proteinGoalMet = h.proteinGoalMet
+            )
+        }
+        val customEntities = snapshot.customProgramsJson.mapNotNull { raw ->
+            runCatching {
+                val obj = JSONObject(raw)
+                val id = obj.optString("id", "").ifBlank { return@mapNotNull null }
+                val name = obj.optString("name", "Rutina personalizada")
+                CustomProgramEntity(
+                    id = id,
+                    name = name,
+                    programJson = raw,
+                    updatedAtMillis = now
+                )
+            }.getOrNull()
+        }
 
-        dao.savePreferences(snapshot.preferences)
-
-        snapshot.workouts.forEach { log ->
-            saveWorkoutLog(log.copy(id = 0))
-        }
-        snapshot.bodyWeights.forEach { entry ->
-            dao.insertBodyWeight(
-                BodyWeightEntity(
-                    weightKg = entry.weightKg,
-                    recordedAtMillis = entry.recordedAtMillis,
-                    note = entry.note
-                )
-            )
-        }
-        snapshot.bodyMeasurements.forEach { m ->
-            dao.insertBodyMeasurement(
-                BodyMeasurementEntity(
-                    waistCm = m.waistCm,
-                    armCm = m.armCm,
-                    chestCm = m.chestCm,
-                    recordedAtMillis = m.recordedAtMillis
-                )
-            )
-        }
-        snapshot.dailyHabits.forEach { h ->
-            dao.saveDailyHabit(
-                DailyHabitEntity(
-                    dateKey = h.dateKey,
-                    waterGlasses = h.waterGlasses,
-                    creatineTaken = h.creatineTaken,
-                    proteinGoalMet = h.proteinGoalMet
-                )
-            )
-        }
+        dao.replaceAllLocalData(
+            preferences = snapshot.preferences,
+            workouts = workoutPairs,
+            bodyWeights = weightEntities,
+            bodyMeasurements = measEntities,
+            dailyHabits = habitEntities,
+            customPrograms = customEntities
+        )
 
         return BackupRestoreSummary(
             workoutsCount = snapshot.workouts.size,
             weightsCount = snapshot.bodyWeights.size,
             measurementsCount = snapshot.bodyMeasurements.size,
-            habitsCount = snapshot.dailyHabits.size
+            habitsCount = snapshot.dailyHabits.size,
+            customProgramsCount = customEntities.size
         )
     }
 
     fun observeRecentSetsForExercise(exerciseId: String): Flow<List<LoggedSet>> =
         dao.observeRecentSetsForExercise(exerciseId).map { list ->
-            list.map { entity ->
-                val muscle = runCatching { MuscleGroup.valueOf(entity.primaryMuscleName) }
-                    .getOrDefault(MuscleGroup.CHEST)
-                LoggedSet(
-                    exerciseId = entity.exerciseId,
-                    exerciseName = entity.exerciseName,
-                    primaryMuscle = muscle,
-                    setNumber = entity.setNumber,
-                    weightKg = entity.weightKg,
-                    reps = entity.reps
-                )
-            }
+            list.map { it.toDomain() }
         }
 
-    suspend fun logStandaloneSet(exercise: Exercise, weightKg: Float, reps: Int) {
+    suspend fun logStandaloneSet(
+        exercise: Exercise,
+        weightKg: Float,
+        reps: Int,
+        setType: SetType = SetType.NORMAL
+    ) {
         val set = LoggedSet(
             exerciseId = exercise.id,
             exerciseName = exercise.name,
             primaryMuscle = exercise.primaryMuscle,
             setNumber = 1,
             weightKg = weightKg,
-            reps = reps
+            reps = reps,
+            setType = setType
         )
         saveWorkoutLog(
             WorkoutLog(
@@ -278,10 +321,50 @@ class WorkoutRepository(private val dao: WorkoutDao) {
                 dayTitle = exercise.name,
                 completedAtMillis = System.currentTimeMillis(),
                 durationMinutes = 1,
-                totalVolumeKg = weightKg * reps,
-                totalSets = 1,
+                totalVolumeKg = if (setType.countsAsEffective) weightKg * reps else 0f,
+                totalSets = if (setType.countsAsEffective) 1 else 0,
                 sets = listOf(set)
             )
+        )
+    }
+
+    private fun WorkoutLog.toEntities(): Pair<WorkoutLogEntity, List<LoggedSetEntity>> {
+        val logEntity = WorkoutLogEntity(
+            programName = programName,
+            dayTitle = dayTitle,
+            completedAtMillis = completedAtMillis,
+            durationMinutes = durationMinutes,
+            totalVolumeKg = totalVolumeKg,
+            totalSets = totalSets
+        )
+        val setEntities = sets.map { s ->
+            LoggedSetEntity(
+                workoutId = 0L,
+                exerciseId = s.exerciseId,
+                exerciseName = s.exerciseName,
+                primaryMuscleName = s.primaryMuscle.name,
+                setNumber = s.setNumber,
+                weightKg = s.weightKg,
+                reps = s.reps,
+                setTypeName = s.setType.name
+            )
+        }
+        return logEntity to setEntities
+    }
+
+    private fun LoggedSetEntity.toDomain(): LoggedSet {
+        val muscle = runCatching { MuscleGroup.valueOf(primaryMuscleName) }
+            .getOrDefault(MuscleGroup.CHEST)
+        val setType = runCatching { SetType.valueOf(setTypeName) }
+            .getOrDefault(SetType.NORMAL)
+        return LoggedSet(
+            exerciseId = exerciseId,
+            exerciseName = exerciseName,
+            primaryMuscle = muscle,
+            setNumber = setNumber,
+            weightKg = weightKg,
+            reps = reps,
+            setType = setType
         )
     }
 
@@ -294,18 +377,7 @@ class WorkoutRepository(private val dao: WorkoutDao) {
             durationMinutes = workout.durationMinutes,
             totalVolumeKg = workout.totalVolumeKg,
             totalSets = workout.totalSets,
-            sets = sets.map { entity ->
-                val muscle = runCatching { MuscleGroup.valueOf(entity.primaryMuscleName) }
-                    .getOrDefault(MuscleGroup.CHEST)
-                LoggedSet(
-                    exerciseId = entity.exerciseId,
-                    exerciseName = entity.exerciseName,
-                    primaryMuscle = muscle,
-                    setNumber = entity.setNumber,
-                    weightKg = entity.weightKg,
-                    reps = entity.reps
-                )
-            }
+            sets = sets.map { it.toDomain() }
         )
     }
 }

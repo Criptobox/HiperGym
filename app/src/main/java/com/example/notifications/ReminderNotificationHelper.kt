@@ -20,10 +20,13 @@ object ReminderNotificationHelper {
 
     const val CHANNEL_WEIGHT_ID = "hipergym_weekly_weight"
     const val CHANNEL_MEALS_ID = "hipergym_meal_timing"
+    const val CHANNEL_REST_ID = "hipergym_rest_timer"
     const val EXTRA_TARGET_ROUTE = "extra_target_route"
 
     private const val WEIGHT_NOTIFICATION_ID = 4001
+    private const val REST_NOTIFICATION_ID = 4002
     private const val MEAL_NOTIFICATION_BASE_ID = 4100
+    private const val BRAND_ACCENT_ARGB = 0xFFC6FF00.toInt()
 
     fun hasNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
@@ -54,8 +57,55 @@ object ReminderNotificationHelper {
             description = "Avisos en tus horarios recomendados de comida según tu objetivo"
         }
 
+        val restChannel = NotificationChannel(
+            CHANNEL_REST_ID,
+            "Descanso entre series",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Aviso cuando termina tu temporizador de descanso"
+            enableVibration(true)
+        }
+
         manager.createNotificationChannel(weightChannel)
         manager.createNotificationChannel(mealsChannel)
+        manager.createNotificationChannel(restChannel)
+    }
+
+    fun showRestFinishedNotification(context: Context) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_TARGET_ROUTE, HiperGymRoutes.ACTIVE_WORKOUT)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            REST_NOTIFICATION_ID,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_REST_ID)
+            .setSmallIcon(R.drawable.ic_stat_hipergym)
+            .setColor(BRAND_ACCENT_ARGB)
+            .setContentTitle("¡Descanso terminado!")
+            .setContentText("Toca tu siguiente serie. Mantén buena técnica y control.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(REST_NOTIFICATION_ID, notification)
+        }
+    }
+
+    fun cancelRestFinishedNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(REST_NOTIFICATION_ID)
+        }
     }
 
     fun showWeeklyWeightNotification(context: Context, goal: TrainingGoal) {
@@ -83,7 +133,8 @@ object ReminderNotificationHelper {
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_WEIGHT_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_hipergym)
+            .setColor(BRAND_ACCENT_ARGB)
             .setContentTitle("¡Hora de tu pesaje semanal!")
             .setContentText(bodyText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
@@ -126,7 +177,8 @@ object ReminderNotificationHelper {
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_MEALS_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_hipergym)
+            .setColor(BRAND_ACCENT_ARGB)
             .setContentTitle("Hora de comer: $mealName")
             .setContentText(bodyText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))

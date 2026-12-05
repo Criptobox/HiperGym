@@ -14,9 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         UserPreferenceEntity::class,
         BodyWeightEntity::class,
         BodyMeasurementEntity::class,
-        DailyHabitEntity::class
+        DailyHabitEntity::class,
+        ActiveWorkoutDraftEntity::class,
+        CustomProgramEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -95,6 +97,60 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE logged_sets ADD COLUMN setTypeName TEXT NOT NULL DEFAULT 'NORMAL'"
+                )
+                db.execSQL(
+                    "ALTER TABLE user_preferences ADD COLUMN weightUnitName TEXT NOT NULL DEFAULT 'KG'"
+                )
+                db.execSQL(
+                    "ALTER TABLE user_preferences ADD COLUMN keepScreenOn INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE user_preferences ADD COLUMN calcWeightKg REAL NOT NULL DEFAULT 70.0"
+                )
+                db.execSQL(
+                    "ALTER TABLE user_preferences ADD COLUMN calcHeightCm REAL NOT NULL DEFAULT 172.0"
+                )
+                db.execSQL(
+                    "ALTER TABLE user_preferences ADD COLUMN calcAgeYears INTEGER NOT NULL DEFAULT 26"
+                )
+                db.execSQL(
+                    "ALTER TABLE user_preferences ADD COLUMN calcSexName TEXT NOT NULL DEFAULT 'MALE'"
+                )
+                db.execSQL(
+                    "ALTER TABLE user_preferences ADD COLUMN calcActivityName TEXT NOT NULL DEFAULT 'MODERATE'"
+                )
+                db.execSQL(
+                    "ALTER TABLE user_preferences ADD COLUMN mealTimeOverridesJson TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "UPDATE user_preferences SET githubRepoSlug = '${UserPreferenceEntity.DEFAULT_GITHUB_REPO}' WHERE githubRepoSlug = ''"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `active_workout_draft` (
+                        `id` INTEGER NOT NULL PRIMARY KEY,
+                        `draftJson` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `custom_programs` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `name` TEXT NOT NULL,
+                        `programJson` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -102,7 +158,13 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "hipergym_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

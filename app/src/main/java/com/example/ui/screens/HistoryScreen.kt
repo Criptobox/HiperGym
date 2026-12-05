@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +68,7 @@ import com.example.domain.util.OverloadTrend
 import com.example.domain.util.ProgressiveOverloadAnalyzer
 import com.example.ui.MainUiState
 import com.example.ui.components.OverloadTrendChart
+import com.example.ui.components.PlateauAlertsCard
 import com.example.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -87,6 +90,7 @@ fun HistoryScreen(
 ) {
     var viewMode by remember { mutableStateOf(HistoryViewMode.OVERLOAD) }
     var expandedExerciseId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteLogId by remember { mutableStateOf<Long?>(null) }
     var expandedSessionIds by remember(uiState.detailedSessionHistory.firstOrNull()?.log?.id) {
         mutableStateOf(
             uiState.detailedSessionHistory.firstOrNull()?.let { setOf(it.log.id) } ?: emptySet()
@@ -241,6 +245,15 @@ fun HistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (viewMode == HistoryViewMode.OVERLOAD) {
+                        if (uiState.plateauAlerts.isNotEmpty() && uiState.historySearchQuery.isBlank()) {
+                            item(key = "plateau_alerts_header") {
+                                PlateauAlertsCard(
+                                    alerts = uiState.plateauAlerts,
+                                    unit = uiState.weightUnit,
+                                    onOpenExercise = onOpenExerciseById
+                                )
+                            }
+                        }
                         if (uiState.exerciseOverloadSummaries.isEmpty()) {
                             item {
                                 NoHistoryMatchCard(onClear = { onSearchChange("") })
@@ -284,7 +297,7 @@ fun HistoryScreen(
                                             expandedSessionIds + item.log.id
                                         }
                                     },
-                                    onDelete = { onDeleteLog(item.log.id) },
+                                    onDelete = { pendingDeleteLogId = item.log.id },
                                     onOpenExercise = onOpenExerciseById
                                 )
                             }
@@ -293,6 +306,29 @@ fun HistoryScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteLogId?.let { logId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteLogId = null },
+            title = { Text("¿Eliminar sesión?") },
+            text = { Text("Esta acción eliminará el entrenamiento y sus series del historial local.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteLog(logId)
+                        pendingDeleteLogId = null
+                    }
+                ) {
+                    Text("Eliminar", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteLogId = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 

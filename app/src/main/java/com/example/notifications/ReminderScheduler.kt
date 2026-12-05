@@ -12,6 +12,7 @@ object ReminderScheduler {
 
     const val ACTION_WEEKLY_WEIGHT = "com.example.hipergym.ACTION_WEEKLY_WEIGHT"
     const val ACTION_MEAL_REMINDER = "com.example.hipergym.ACTION_MEAL_REMINDER"
+    const val ACTION_REST_COMPLETE = "com.example.hipergym.ACTION_REST_COMPLETE"
 
     const val EXTRA_GOAL_NAME = "extra_goal_name"
     const val EXTRA_SLOT_INDEX = "extra_slot_index"
@@ -20,8 +21,42 @@ object ReminderScheduler {
     const val EXTRA_FOOD_SUGGESTION = "extra_food_suggestion"
 
     private const val REQ_CODE_WEEKLY_WEIGHT = 9001
+    private const val REQ_CODE_REST_COMPLETE = 9002
     private const val REQ_CODE_MEAL_BASE = 9100
     private const val MAX_MEAL_SLOTS = 6
+
+    fun scheduleRestTimerAlarm(context: Context, triggerAtMillis: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_REST_COMPLETE
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQ_CODE_REST_COMPLETE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        ReminderNotificationHelper.ensureChannels(context)
+        ReminderNotificationHelper.cancelRestFinishedNotification(context)
+        runCatching {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+        }
+    }
+
+    fun cancelRestTimerAlarm(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_REST_COMPLETE
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQ_CODE_REST_COMPLETE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pi)
+        ReminderNotificationHelper.cancelRestFinishedNotification(context)
+    }
 
     fun syncWeeklyWeightReminder(
         context: Context,
@@ -65,7 +100,8 @@ object ReminderScheduler {
     fun syncMealReminders(
         context: Context,
         enabled: Boolean,
-        goal: TrainingGoal
+        goal: TrainingGoal,
+        timeOverrides: Map<String, Pair<Int, Int>> = emptyMap()
     ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
 
@@ -87,9 +123,10 @@ object ReminderScheduler {
 
         ReminderNotificationHelper.ensureChannels(context)
         val plan = CubanNutritionGuide.getPlanForGoal(goal)
+        val effectiveSlots = CubanNutritionGuide.applyTimeOverrides(goal, plan.mealSlots, timeOverrides)
         val now = System.currentTimeMillis()
 
-        plan.mealSlots.forEachIndexed { idx, slot ->
+        effectiveSlots.forEachIndexed { idx, slot ->
             val suggestion = slot.foods.take(2).joinToString(" · ")
             val intent = Intent(context, ReminderReceiver::class.java).apply {
                 action = ACTION_MEAL_REMINDER

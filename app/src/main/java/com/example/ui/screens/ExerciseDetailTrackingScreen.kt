@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -52,7 +53,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.Exercise
 import com.example.domain.model.LoggedSet
+import com.example.domain.util.DecimalInputUtils
+import com.example.domain.util.WeightUnitConverter
 import com.example.ui.MainUiState
+import com.example.ui.components.BarbellPlateCalculatorDialog
 import com.example.ui.components.ExerciseAnimationPlayer
 import com.example.ui.components.QuickNutritionTipsCard
 import com.example.ui.components.RestStopwatchCard
@@ -73,15 +77,17 @@ fun ExerciseDetailTrackingScreen(
     onResetStopwatch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val initialWeight = remember(exercise.id, recentSets) {
-        val last = recentSets.firstOrNull()?.weightKg ?: exercise.defaultWeightKg
-        if (last % 1f == 0f) last.toInt().toString() else last.toString()
+    val unit = uiState.weightUnit
+    val initialWeight = remember(exercise.id, recentSets, unit) {
+        val lastKg = recentSets.firstOrNull()?.weightKg ?: exercise.defaultWeightKg
+        WeightUnitConverter.formatFromKg(lastKg, unit)
     }
-    var weightInput by remember(exercise.id) { mutableStateOf(initialWeight) }
+    var weightInput by remember(exercise.id, unit) { mutableStateOf(initialWeight) }
     var repsInput by remember(exercise.id) { mutableStateOf("10") }
+    var showPlateCalc by remember { mutableStateOf(false) }
 
-    val bestWeight = recentSets.maxOfOrNull { it.weightKg } ?: 0f
-    val totalLoggedVolume = recentSets.sumOf { (it.weightKg * it.reps).toDouble() }.toFloat()
+    val bestWeightKg = recentSets.maxOfOrNull { it.weightKg } ?: 0f
+    val totalLoggedVolumeKg = recentSets.sumOf { (it.weightKg * it.reps).toDouble() }.toFloat()
 
     Column(
         modifier = modifier
@@ -125,6 +131,13 @@ fun ExerciseDetailTrackingScreen(
                         text = "${exercise.primaryMuscle.labelEs} · ${exercise.equipment.labelEs}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(onClick = { showPlateCalc = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Calculate,
+                        contentDescription = "Calculadora de discos y calentamiento",
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -188,7 +201,7 @@ fun ExerciseDetailTrackingScreen(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (bestWeight > 0f) {
+                        if (bestWeightKg > 0f) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 shape = RoundedCornerShape(50)
@@ -205,7 +218,7 @@ fun ExerciseDetailTrackingScreen(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "PR: ${formatKg(bestWeight)} kg",
+                                        text = "PR: ${WeightUnitConverter.formatWithUnitFromKg(bestWeightKg, unit)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -221,9 +234,9 @@ fun ExerciseDetailTrackingScreen(
                         OutlinedTextField(
                             value = weightInput,
                             onValueChange = { raw ->
-                                weightInput = raw.filter { it.isDigit() || it == '.' }.take(6)
+                                weightInput = DecimalInputUtils.sanitizeDecimalInput(raw, maxLength = 6)
                             },
-                            label = { Text("Peso (kg)") },
+                            label = { Text("Peso (${unit.symbol})") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             shape = RoundedCornerShape(14.dp),
@@ -248,7 +261,8 @@ fun ExerciseDetailTrackingScreen(
 
                     Button(
                         onClick = {
-                            val kg = weightInput.toFloatOrNull() ?: 0f
+                            val entered = DecimalInputUtils.parseDecimalOrNull(weightInput) ?: 0f
+                            val kg = WeightUnitConverter.toKg(entered, unit)
                             val reps = repsInput.toIntOrNull() ?: 0
                             if (reps > 0) {
                                 onLogSet(kg, reps)
@@ -273,8 +287,9 @@ fun ExerciseDetailTrackingScreen(
                     }
 
                     if (recentSets.isNotEmpty()) {
+                        val volDisp = WeightUnitConverter.fromKg(totalLoggedVolumeKg, unit).toInt()
                         Text(
-                            text = "Últimas series registradas (${recentSets.size} · ${totalLoggedVolume.toInt()} kg acumulados)",
+                            text = "Últimas series registradas (${recentSets.size} · $volDisp ${unit.symbol} acumulados)",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -295,7 +310,7 @@ fun ExerciseDetailTrackingScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${formatKg(set.weightKg)} kg × ${set.reps} reps",
+                                        text = "${WeightUnitConverter.formatWithUnitFromKg(set.weightKg, unit)} × ${set.reps} reps",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -433,8 +448,15 @@ fun ExerciseDetailTrackingScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
-}
 
-private fun formatKg(weight: Float): String {
-    return if (weight % 1f == 0f) weight.toInt().toString() else String.format("%.1f", weight)
+    if (showPlateCalc) {
+        val currentDisp = DecimalInputUtils.parseDecimalOrNull(weightInput)
+            ?: WeightUnitConverter.fromKg(exercise.defaultWeightKg, unit)
+        BarbellPlateCalculatorDialog(
+            initialWeightDisplay = currentDisp,
+            unit = unit,
+            exerciseName = exercise.name,
+            onDismiss = { showPlateCalc = false }
+        )
+    }
 }

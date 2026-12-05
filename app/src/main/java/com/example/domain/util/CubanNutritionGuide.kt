@@ -16,6 +16,26 @@ data class CubanGoldenTip(
     val detail: String
 )
 
+data class CubanProteinEquivalent(
+    val foodName: String,
+    val proteinPer100OrUnit: String,
+    val baseUnitAmountPer25gProtein: Float,
+    val unitLabel: String,
+    val extraNote: String
+) {
+    fun portionForGrams(targetProteinGrams: Int): String {
+        val scaled = baseUnitAmountPer25gProtein * (targetProteinGrams / 25f)
+        val formatted = if (scaled >= 20f) {
+            (kotlin.math.round(scaled / 5f) * 5f).toInt().toString()
+        } else if (scaled % 1f < 0.2f || scaled % 1f > 0.8f) {
+            kotlin.math.round(scaled).toInt().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.1f", scaled)
+        }
+        return "$formatted $unitLabel"
+    }
+}
+
 data class GoalMealPlan(
     val goal: TrainingGoal,
     val calorieSummary: String,
@@ -28,6 +48,107 @@ data class GoalMealPlan(
 )
 
 object CubanNutritionGuide {
+
+    val proteinEquivalents: List<CubanProteinEquivalent> = listOf(
+        CubanProteinEquivalent(
+            foodName = "Huevos enteros",
+            proteinPer100OrUnit = "~6.2 g / huevo",
+            baseUnitAmountPer25gProtein = 4f,
+            unitLabel = "huevos",
+            extraNote = "Hervidos, tortilla o revoltillo con poco aceite"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Pechuga de pollo cocida",
+            proteinPer100OrUnit = "~30 g / 100 g",
+            baseUnitAmountPer25gProtein = 85f,
+            unitLabel = "g cocidos",
+            extraNote = "≈ 115 g en crudo sin piel"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Muslo / contramuslo sin piel",
+            proteinPer100OrUnit = "~24 g / 100 g",
+            baseUnitAmountPer25gProtein = 105f,
+            unitLabel = "g cocidos",
+            extraNote = "Más jugoso y económico; quita la piel al definir"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Picadillo (res o pollo)",
+            proteinPer100OrUnit = "~21 g / 100 g",
+            baseUnitAmountPer25gProtein = 120f,
+            unitLabel = "g cocidos",
+            extraNote = "Escurre el exceso de grasa si estás en definición"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Sardina o jurel en conserva",
+            proteinPer100OrUnit = "~22 g / 100 g",
+            baseUnitAmountPer25gProtein = 115f,
+            unitLabel = "g escurridos",
+            extraNote = "Rico en omega-3 y fácil de llevar"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Cerdo magro (lomo / pierna)",
+            proteinPer100OrUnit = "~26 g / 100 g",
+            baseUnitAmountPer25gProtein = 95f,
+            unitLabel = "g cocidos",
+            extraNote = "Asado o a la plancha, retirando grasa visible"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Queso blanco fresco",
+            proteinPer100OrUnit = "~18 g / 100 g",
+            baseUnitAmountPer25gProtein = 140f,
+            unitLabel = "g",
+            extraNote = "Aporta calcio; cuenta también sus grasas"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Soya texturizada seca",
+            proteinPer100OrUnit = "~50 g / 100 g",
+            baseUnitAmountPer25gProtein = 50f,
+            unitLabel = "g en seco",
+            extraNote = "Hidrátala con agua caliente y sazona bien"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Hígado (pollo o res)",
+            proteinPer100OrUnit = "~24 g / 100 g",
+            baseUnitAmountPer25gProtein = 105f,
+            unitLabel = "g cocidos",
+            extraNote = "Muy denso en hierro y vitamina B12"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Arroz congrí / arroz + frijoles",
+            proteinPer100OrUnit = "~8.5 g / taza cocida",
+            baseUnitAmountPer25gProtein = 3f,
+            unitLabel = "tazas cocidas",
+            extraNote = "Proteína completa; añade 1-2 huevos para reducir volumen"
+        ),
+        CubanProteinEquivalent(
+            foodName = "Leche en polvo entera",
+            proteinPer100OrUnit = "~25 g / 100 g",
+            baseUnitAmountPer25gProtein = 100f,
+            unitLabel = "g (~6 cdas colmadas)",
+            extraNote = "Útil en batidos de volumen con avena y plátano"
+        )
+    )
+
+    fun applyTimeOverrides(
+        goal: TrainingGoal,
+        slots: List<CubanMealSlot>,
+        overrides: Map<String, Pair<Int, Int>>
+    ): List<CubanMealSlot> {
+        if (overrides.isEmpty()) return slots
+        return slots.mapIndexed { idx, slot ->
+            val override = overrides[MealTimeOverridesCodec.keyFor(goal, idx)]
+            if (override == null) {
+                slot
+            } else {
+                val (h, m) = override
+                slot.copy(
+                    hour24 = h.coerceIn(0, 23),
+                    minute = m.coerceIn(0, 59),
+                    timeWindow = MealTimeOverridesCodec.formatClock12h(h, m)
+                )
+            }
+        }
+    }
 
     fun getPlanForGoal(goal: TrainingGoal): GoalMealPlan = when (goal) {
         TrainingGoal.MUSCLE_GAIN -> GoalMealPlan(
